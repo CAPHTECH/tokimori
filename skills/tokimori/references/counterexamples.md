@@ -1,0 +1,21 @@
+# Replay and triage a counterexample
+
+`check` returns `Ok(Verdict::Violated(lasso))` for a violating infinite execution. `lasso.path.states` includes the initial state and the destination of the final closing step. `lasso.path.steps[i]` connects `states[i]` to `states[i + 1]`. The repeated segment begins at `loop_start` and includes the closing action in `steps[loop_start..]`.
+
+## Replay checklist
+
+1. Confirm the initial state came from the model's allowed initial states and evaluate its propositions at time zero.
+2. Check `states.len() == steps.len() + 1`. For each `Step::Action`, resolve the recorded action and outcome against the implementation's actual transition and verify the next state. For `Step::Stutter`, require an empty successor set and the same state before and after. Replay with pure transitions or a controlled fixture.
+3. Check `loop_start < steps.len()` and that the final state equals `states[loop_start]`. Include the last action in replay. For property evaluation, the last recorded state is the first state of the next cycle, so the sequence of distinct positions ends just before it. `X` from the final position reads the loop entry.
+4. Check the property on the replayed word. For a response violation, identify the trigger and show that its required response occurs neither in the remaining prefix nor on the cycle. Record the requirement ID, relevant labels, action sequence, and cycle entry. Any valid witness suffices unless a separate contract promises a particular one.
+
+## Assign the failure
+
+- A valid replay with correct observations that violates the approved requirement is evidence of an implementation violation in the modeled scope.
+- An invalid replay, an omitted branch, or labels that diverge from the implementation requires checking the model and mapping. If those are correct and the checker returns an invalid witness or `InvalidWitness`, save a minimal reproduction and identify it as a checker failure.
+- If the witness exposes a disagreement about an allowed behavior, record a requirement ambiguity before changing the contract.
+- An exhausted budget, setup failure, or a test that was skipped gives no verdict. An unreachable trigger is a reachability result. A response test can hold vacuously in that case, so report the two checks separately.
+
+## Check that the test is sensitive
+
+Run the approved normal case and a minimal deliberate fault in a fixture or disposable copy. Preserve the required property and observations. For a response requirement, keep the trigger reachable in one fault but allow progress to stall. Separately suppress the trigger to make sure its reachability test catches a vacuous response result. Confirm that the observed failure has the expected reason, and keep generated witnesses separate from archived fixture traces.

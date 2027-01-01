@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tokimori"
+  short_description: "Write and review Tokimori model-checking tests"
+  default_prompt: "Use $tokimori to turn this requirement into a Rust model-checking test and verify the result."

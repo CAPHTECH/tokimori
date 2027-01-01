@@ -17,9 +17,18 @@ This is the expected result for the faulty version in the [delivery design examp
 |---|---|
 | Start developing or run quantitative checks on the Rust code | [Agent instructions](../AGENTS.md) · [Development harness](development.md) |
 | Give an AI agent a formal specification and existing Rust code so it can write tests | [Rules for translating specifications into tests](spec-to-test.md) |
+| Set up an agent to write Tokimori tests in your Rust project | [Tokimori skill](../skills/tokimori/SKILL.md) |
 | Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
 | Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |
 | Review the regression-test models and formulas | [Verification plan](checker.md#verification-plan) |
+
+## Use the Tokimori skill
+
+Copy the entire `skills/tokimori/` directory into your Rust project. For Codex, copy it to `.agents/skills/tokimori/` and invoke `$tokimori`. For Claude Code, copy it to `.claude/skills/tokimori/` and invoke `/tokimori`. Adding Tokimori as a Cargo dependency does not install the skill.
+
+Provide the original requirement declaration and the code under test. You can use the skill without xiryu by providing the requirement in plain language. The generated Rust tests run independently of xiryu.
+
+> Write Tokimori tests for `REQ_DELIVERY_01` in `delivery.dsl`, using the transitions in `src/delivery.rs`. Check that accepted deliveries eventually complete and that the `Pending` state is reachable.
 
 ## Guarantees
 
