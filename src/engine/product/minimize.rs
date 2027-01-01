@@ -122,7 +122,7 @@ impl<A: Clone> Product<A> {
                 // Each entry has its own search, so a previous entry's parents can be reused.
                 if length < max_length
                     && target != start
-                    && parent.is_none_or(|parent| parent.entry != start.vertex)
+                    && !parent.is_some_and(|parent| parent.entry == start.vertex)
                 {
                     *parent = Some(CycleParent {
                         entry: start.vertex,

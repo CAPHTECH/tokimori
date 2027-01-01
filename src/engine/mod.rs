@@ -513,9 +513,8 @@ fn least_period(length: usize, same_symbol: impl Fn(usize, usize) -> bool) -> us
         borders[index] = matched;
     }
     let period = length - borders[length - 1];
-    if length.is_multiple_of(period) {
-        period
-    } else {
-        length
+    match length % period {
+        0 => period,
+        _ => length,
     }
 }
