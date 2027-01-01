@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 
-use crate::{CheckError, Lasso, Limits, Model, Path, Resource, Step, Verdict};
+use crate::{CheckError, Lasso, Limits, Model, Path, Resource, SearchStats, Step, Verdict};
 
 use super::{automaton::Automaton, ensure_room, ModelStates};
 
@@ -32,52 +32,38 @@ struct Product<A> {
     edge_count: usize,
 }
 
-pub(super) fn check<M: Model>(
+#[cfg(test)]
+fn check<M: Model>(
     model: &M,
     states: &mut ModelStates<M::State>,
     automaton: &Automaton<&M::Atom>,
     limits: &Limits,
+) -> Result<Verdict<M::State, M::Action>, CheckError> {
+    check_with_stats(
+        model,
+        states,
+        automaton,
+        limits,
+        &mut SearchStats::default(),
+    )
+}
+
+pub(super) fn check_with_stats<M: Model>(
+    model: &M,
+    states: &mut ModelStates<M::State>,
+    automaton: &Automaton<&M::Atom>,
+    limits: &Limits,
+    stats: &mut SearchStats,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
     let mut product = Product {
         vertices: Vec::new(),
         ids: HashMap::new(),
         edge_count: 0,
     };
-    for initial in 0..states.values.len() {
-        for &automaton_state in &automaton.initial {
-            product.register(initial, automaton_state, None, limits)?;
-        }
-    }
-
-    let mut source = 0;
-    while source < product.vertices.len() {
-        let vertex = &product.vertices[source];
-        let model_id = vertex.model;
-        let state = &states.values[model_id];
-        let node = &automaton.states[vertex.automaton];
-        if node
-            .guard
-            .iter()
-            .all(|&(atom, positive)| model.holds(state, atom) == positive)
-            && !node.successors.is_empty()
-        {
-            let successors = model.successors(state);
-            if successors.is_empty() {
-                product.connect(source, model_id, &node.successors, Step::Stutter, limits)?;
-            }
-            for (action, target) in successors {
-                let model_id = states.register(target)?;
-                product.connect(
-                    source,
-                    model_id,
-                    &node.successors,
-                    Step::Action(action),
-                    limits,
-                )?;
-            }
-        }
-        source += 1;
-    }
+    let built = product.build(model, states, automaton, limits, stats);
+    stats.product_states = product.vertices.len();
+    stats.product_edges = product.edge_count;
+    built?;
 
     match product.accepting_component(automaton) {
         Some((anchor, components)) => product
@@ -88,6 +74,53 @@ pub(super) fn check<M: Model>(
 }
 
 impl<A: Clone> Product<A> {
+    fn build<M: Model<Action = A>>(
+        &mut self,
+        model: &M,
+        states: &mut ModelStates<M::State>,
+        automaton: &Automaton<&M::Atom>,
+        limits: &Limits,
+        stats: &mut SearchStats,
+    ) -> Result<(), CheckError> {
+        for initial in 0..states.values.len() {
+            for &automaton_state in &automaton.initial {
+                self.register(initial, automaton_state, None, limits)?;
+            }
+        }
+
+        let mut source = 0;
+        while source < self.vertices.len() {
+            let vertex = &self.vertices[source];
+            let model_id = vertex.model;
+            let state = &states.values[model_id];
+            let node = &automaton.states[vertex.automaton];
+            if node
+                .guard
+                .iter()
+                .all(|&(atom, positive)| model.holds(state, atom) == positive)
+                && !node.successors.is_empty()
+            {
+                let successors = model.successors(state);
+                stats.model_transitions += successors.len();
+                if successors.is_empty() {
+                    self.connect(source, model_id, &node.successors, Step::Stutter, limits)?;
+                }
+                for (action, target) in successors {
+                    let model_id = states.register(target)?;
+                    self.connect(
+                        source,
+                        model_id,
+                        &node.successors,
+                        Step::Action(action),
+                        limits,
+                    )?;
+                }
+            }
+            source += 1;
+        }
+        Ok(())
+    }
+
     fn register(
         &mut self,
         model: usize,

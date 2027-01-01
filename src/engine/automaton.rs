@@ -3,7 +3,7 @@ use std::{
     hash::Hash,
 };
 
-use crate::{CheckError, Formula, FormulaNode, Resource};
+use crate::{CheckError, Formula, FormulaNode, Resource, SearchStats};
 
 use super::ensure_room;
 
@@ -181,9 +181,18 @@ struct Builder<P> {
 }
 
 impl<'a, P: Eq + Hash> Automaton<&'a P> {
+    #[cfg(test)]
     pub(super) fn from_negated(
         formula: &'a Formula<P>,
         limit: Option<usize>,
+    ) -> Result<Self, CheckError> {
+        Self::from_negated_with_stats(formula, limit, &mut SearchStats::default())
+    }
+
+    pub(super) fn from_negated_with_stats(
+        formula: &'a Formula<P>,
+        limit: Option<usize>,
+        stats: &mut SearchStats,
     ) -> Result<Self, CheckError> {
         let mut formulas = Formulas {
             nodes: Vec::new(),
@@ -198,22 +207,28 @@ impl<'a, P: Eq + Hash> Automaton<&'a P> {
             pending: Vec::new(),
             limit,
         };
-        let initial = builder.expand(vec![root], 0)?;
-        let mut current = 0;
-        while current < builder.states.len() {
-            let (obligations, waiting) = std::mem::take(&mut builder.pending[current]);
-            builder.states[current].successors =
-                builder.expand(obligations.into_iter().collect(), waiting)?;
-            current += 1;
-        }
+        let initial = builder.build(root);
+        stats.automaton_states = builder.states.len();
         Ok(Self {
-            initial,
+            initial: initial?,
             states: builder.states,
         })
     }
 }
 
 impl<P: Copy + Eq + Hash> Builder<P> {
+    fn build(&mut self, root: FormulaId) -> Result<Vec<usize>, CheckError> {
+        let initial = self.expand(vec![root], 0)?;
+        let mut current = 0;
+        while current < self.states.len() {
+            let (obligations, waiting) = std::mem::take(&mut self.pending[current]);
+            self.states[current].successors =
+                self.expand(obligations.into_iter().collect(), waiting)?;
+            current += 1;
+        }
+        Ok(initial)
+    }
+
     fn expand(&mut self, todo: Vec<FormulaId>, waiting: usize) -> Result<Vec<usize>, CheckError> {
         let mut branches = vec![Branch {
             todo,

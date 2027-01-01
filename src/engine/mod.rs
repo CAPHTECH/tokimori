@@ -1,6 +1,9 @@
 use std::{collections::HashMap, hash::Hash};
 
-use crate::{CheckError, Formula, Limits, Model, Path, Resource, SearchResult, Step, Verdict};
+use crate::{
+    atom, CheckError, Formula, Lasso, Limits, Model, Path, ReplayError, Resource, ResponseReport,
+    SearchReport, SearchResult, SearchStats, Step, Verdict,
+};
 
 mod automaton;
 mod product;
@@ -10,33 +13,41 @@ pub(crate) fn check<M: Model>(
     property: &Formula<M::Atom>,
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    let mut states = ModelStates::from_initial(model.initial(), limits.model_states)?;
-    let automaton = automaton::Automaton::from_negated(property, limits.automaton_states)?;
-    product::check(model, &mut states, &automaton, &limits)
+    check_with_stats(model, property, limits).result
 }
 
 pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
-    let mut states = ModelStates::from_initial(model.initial(), limits.model_states)?;
+    find_state_with_stats(model, target, limits).result
+}
+
+enum SearchTarget<'a, M: Model> {
+    Atom(M::Atom),
+    Terminal(&'a dyn Fn(&M::State) -> bool),
+}
+
+fn search_model<M: Model>(
+    model: &M,
+    target: SearchTarget<'_, M>,
+    states: &mut ModelStates<M::State>,
+    stats: &mut SearchStats,
+) -> SearchResult<M> {
     let mut parents: Vec<Option<(usize, M::Action)>> = vec![None; states.values.len()];
     let mut current = 0;
-    while current < states.values.len() {
-        let state = &states.values[current];
-        if model.holds(state, &target) {
-            let mut states_on_path = vec![state.clone()];
-            let mut steps = Vec::new();
-            while let Some((parent, action)) = &parents[current] {
-                steps.push(Step::Action(action.clone()));
-                current = *parent;
-                states_on_path.push(states.values[current].clone());
-            }
-            states_on_path.reverse();
-            steps.reverse();
-            return Ok(Some(Path {
-                states: states_on_path,
-                steps,
-            }));
+    loop {
+        let Some(state) = states.values.get(current) else {
+            return Ok(None);
+        };
+        if matches!(&target, SearchTarget::Atom(atom) if model.holds(state, atom)) {
+            break;
         }
-        for (action, successor) in model.successors(state) {
+        let successors = model.successors(state);
+        stats.model_transitions += successors.len();
+        if successors.is_empty()
+            && matches!(&target, SearchTarget::Terminal(unexpected) if unexpected(state))
+        {
+            break;
+        }
+        for (action, successor) in successors {
             let successor = states.register(successor)?;
             if successor == parents.len() {
                 parents.push(Some((current, action)));
@@ -44,7 +55,34 @@ pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -
         }
         current += 1;
     }
-    Ok(None)
+
+    let mut states_on_path = vec![states.values[current].clone()];
+    let mut steps = Vec::new();
+    while let Some((parent, action)) = &parents[current] {
+        steps.push(Step::Action(action.clone()));
+        current = *parent;
+        states_on_path.push(states.values[current].clone());
+    }
+    states_on_path.reverse();
+    steps.reverse();
+    Ok(Some(Path {
+        states: states_on_path,
+        steps,
+    }))
+}
+
+fn search_with_model_states<M: Model, T>(
+    model: &M,
+    limit: Option<usize>,
+    search: impl FnOnce(&mut ModelStates<M::State>, &mut SearchStats) -> Result<T, CheckError>,
+) -> SearchReport<T> {
+    let mut states = ModelStates::new(limit);
+    let mut stats = SearchStats::default();
+    let result = states
+        .register_initial(model.initial())
+        .and_then(|()| search(&mut states, &mut stats));
+    stats.model_states = states.values.len();
+    SearchReport { result, stats }
 }
 
 fn ensure_room(count: usize, limit: Option<usize>, resource: Resource) -> Result<(), CheckError> {
@@ -61,19 +99,29 @@ struct ModelStates<S> {
 }
 
 impl<S: Clone + Eq + Hash> ModelStates<S> {
+    #[cfg(test)]
     fn from_initial(initial: Vec<S>, limit: Option<usize>) -> Result<Self, CheckError> {
-        if initial.is_empty() {
-            return Err(CheckError::EmptyInitial);
-        }
-        let mut states = Self {
+        let mut states = Self::new(limit);
+        states.register_initial(initial)?;
+        Ok(states)
+    }
+
+    fn new(limit: Option<usize>) -> Self {
+        Self {
             values: Vec::new(),
             ids: HashMap::new(),
             limit,
-        };
-        for state in initial {
-            states.register(state)?;
         }
-        Ok(states)
+    }
+
+    fn register_initial(&mut self, initial: Vec<S>) -> Result<(), CheckError> {
+        if initial.is_empty() {
+            return Err(CheckError::EmptyInitial);
+        }
+        for state in initial {
+            self.register(state)?;
+        }
+        Ok(())
     }
 
     fn register(&mut self, state: S) -> Result<usize, CheckError> {
@@ -89,54 +137,108 @@ impl<S: Clone + Eq + Hash> ModelStates<S> {
 }
 
 pub(crate) fn check_response<M: Model>(
-    _model: &M,
-    _trigger: M::Atom,
-    _response: M::Atom,
-    _limits: Limits,
-) -> Result<crate::ResponseReport<M::State, M::Action>, CheckError> {
-    todo!("Phase B: check the response property and trigger reachability")
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    limits: Limits,
+) -> Result<ResponseReport<M::State, M::Action>, CheckError> {
+    let property = atom(trigger.clone())
+        .implies(atom(response).eventually())
+        .globally();
+    let verdict = check(model, &property, limits.clone())?;
+    let trigger_path = find_state(model, trigger, limits)?;
+    Ok(ResponseReport {
+        verdict,
+        trigger_path,
+    })
 }
 
 pub(crate) fn find_terminal<M: Model>(
-    _model: &M,
-    _unexpected: impl Fn(&M::State) -> bool,
-    _limits: Limits,
+    model: &M,
+    unexpected: impl Fn(&M::State) -> bool,
+    limits: Limits,
 ) -> SearchResult<M> {
-    todo!("Phase B: find an unexpected terminal state")
+    search_with_model_states(model, limits.model_states, |states, stats| {
+        search_model(model, SearchTarget::Terminal(&unexpected), states, stats)
+    })
+    .result
 }
 
 pub(crate) fn replay_path<M: Model>(
-    _path: &Path<M::State, M::Action>,
-    _model: &M,
-) -> Result<(), crate::ReplayError>
+    path: &Path<M::State, M::Action>,
+    model: &M,
+) -> Result<(), ReplayError>
 where
     M::Action: PartialEq,
 {
-    todo!("Phase B: replay the recorded path")
+    if path.states.len().checked_sub(1) != Some(path.steps.len()) {
+        return Err(ReplayError::InvalidLength);
+    }
+    if !model.initial().contains(&path.states[0]) {
+        return Err(ReplayError::InvalidInitial);
+    }
+    for (index, (states, step)) in path.states.windows(2).zip(&path.steps).enumerate() {
+        let state = &states[0];
+        let target = &states[1];
+        match step {
+            Step::Action(expected) => {
+                if !model
+                    .successors(state)
+                    .iter()
+                    .any(|(action, successor)| action == expected && successor == target)
+                {
+                    return Err(ReplayError::InvalidStep { index });
+                }
+            }
+            Step::Stutter if state != target || !model.successors(state).is_empty() => {
+                return Err(ReplayError::InvalidStutter { index });
+            }
+            Step::Stutter => {}
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn replay_lasso<M: Model>(
-    _lasso: &crate::Lasso<M::State, M::Action>,
-    _model: &M,
-) -> Result<(), crate::ReplayError>
+    lasso: &Lasso<M::State, M::Action>,
+    model: &M,
+) -> Result<(), ReplayError>
 where
     M::Action: PartialEq,
 {
-    todo!("Phase B: replay the recorded lasso")
+    replay_path(&lasso.path, model)?;
+    if lasso.loop_start >= lasso.path.steps.len() {
+        return Err(ReplayError::InvalidLoopStart {
+            index: lasso.loop_start,
+        });
+    }
+    if lasso.path.states.last() != Some(&lasso.path.states[lasso.loop_start]) {
+        return Err(ReplayError::LoopNotClosed);
+    }
+    Ok(())
 }
 
 pub(crate) fn check_with_stats<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _limits: Limits,
-) -> crate::SearchReport<Verdict<M::State, M::Action>> {
-    todo!("Phase B: collect statistics during the temporal check")
+    model: &M,
+    property: &Formula<M::Atom>,
+    limits: Limits,
+) -> SearchReport<Verdict<M::State, M::Action>> {
+    search_with_model_states(model, limits.model_states, |states, stats| {
+        let automaton = automaton::Automaton::from_negated_with_stats(
+            property,
+            limits.automaton_states,
+            stats,
+        )?;
+        product::check_with_stats(model, states, &automaton, &limits, stats)
+    })
 }
 
 pub(crate) fn find_state_with_stats<M: Model>(
-    _model: &M,
-    _target: M::Atom,
-    _limits: Limits,
-) -> crate::SearchReport<Option<Path<M::State, M::Action>>> {
-    todo!("Phase B: collect statistics during reachability search")
+    model: &M,
+    target: M::Atom,
+    limits: Limits,
+) -> SearchReport<Option<Path<M::State, M::Action>>> {
+    search_with_model_states(model, limits.model_states, |states, stats| {
+        search_model(model, SearchTarget::Atom(target), states, stats)
+    })
 }
