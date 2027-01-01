@@ -30,6 +30,8 @@ pub struct Lasso<S, A> {
 }
 
 pub enum Verdict<S, A> { Holds, Violated(Lasso<S, A>) }
+pub enum Fairness<P, A> { Weak(A), Strong(A), Justice(P) }
+pub enum FairVerdict<S, A> { Holds, Violated(Lasso<S, A>), NoFairExecutions }
 pub enum Resource { ModelStates, AutomatonStates, ProductStates, ProductEdges }
 pub enum CheckError {
     EmptyInitial,
@@ -54,6 +56,21 @@ pub fn check_with_limits<M: Model>(
     property: &Formula<M::Atom>,
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError>;
+pub fn check_fair<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq;
+pub fn check_fair_with_limits<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    limits: Limits,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq;
 pub fn find_state<M: Model>(model: &M, target: M::Atom)
     -> Result<Option<Path<M::State, M::Action>>, CheckError>;
 pub fn find_state_with_limits<M: Model>(
@@ -68,6 +85,27 @@ pub fn find_state_with_limits<M: Model>(
 - `check` tests whether a property holds on all infinite paths. A positive test passes only on `Ok(Holds)`. `Ok(Violated(_))` carries replayable evidence, and `Err` indicates an inconclusive check. Diagnostic types implement `Debug` conditionally. Show the diagnostic together with the requirement ID, property name, and original formula when a test fails.
 - By default, the functions perform exhaustive searches of finite models without limits. `check_with_limits` and `find_state_with_limits` take `Limits` by value as their last argument. `Limits::default()` sets all fields to `None`, which places no fixed upper bound on the corresponding resource. The functions return an error before registering a new element that would exceed a limit. An edge to a visited state leaves the state count unchanged. Reachability searches apply only the model state limit.
 
+### Fairness-aware checks
+
+`check_fair` and `check_fair_with_limits` check the property on infinite executions from all initial states that satisfy every supplied assumption. An empty list gives the same outcome as the corresponding ordinary check, with the same witness and errors. The fair checks require `Eq` on action values.
+
+At each position, an action is enabled when the model returns any real outgoing edge with an equal action value. Equality includes any payload defined by the action's equality relation and is independent of the edge's destination. Include outgoing edges that would leave the candidate cycle or fail a later formula guard. An action is taken when the execution uses a real edge with that action value. A synthetic terminal stutter enables and takes no action. The terminal state's labels remain available to formulas and justice.
+
+| Assumption | Condition on an infinite execution | Condition on a lasso cycle |
+|---|---|---|
+| `Weak(action)` | If the action is eventually always enabled (`FG enabled`), it is taken infinitely often (`GF taken`). | The cycle contains a state where the action is disabled or a step taking the action. |
+| `Strong(action)` | If the action is enabled infinitely often (`GF enabled`), it is taken infinitely often (`GF taken`). | The action is disabled at every cycle state or the cycle takes the action. |
+| `Justice(atom)` | The atom holds infinitely often (`GF atom`). | The atom holds at some cycle state. |
+
+The finite prefix contributes to the property starting at time zero. Only the repeating cycle contributes to a lasso's fairness. Multiple assumptions must hold on the same execution. A fair counterexample may need to repeat vertices to take multiple edges or visit several justice labels in one cycle.
+
+- `Violated(lasso)` provides a fair, replayable execution that falsifies the property.
+- `Holds` requires at least one fair execution, and the property must hold on every fair execution.
+- `NoFairExecutions` means no infinite execution from any initial state satisfies the assumptions. Justice can cause this result, for example when its only matching states are unreachable or the required labels occur on separate branches that can never meet again. In a finite model with at least one initial state and terminal stuttering, action assumptions alone always admit a fair execution.
+- `Err` means the check could not decide.
+
+The checker searches for a fair violation first. If that search completes without a violation and the assumptions include justice, it runs a separate search with `Formula::falsity()` to decide whether some fair execution exists. Each search starts with the same configured limits and its own budget. Exhaustion in either search propagates `CheckError::LimitExceeded`.
+
 ### Search and replay diagnostics
 
 The diagnostic API is additive. Existing temporal checks and model searches retain their results, limits, and exploration order.
@@ -75,7 +113,7 @@ The diagnostic API is additive. Existing temporal checks and model searches reta
 - `check_response(&model, trigger, response)` checks `G(trigger → F response)` and then starts a separate model-only `find_state` search for the trigger. The formula permits a response at the same position as its trigger, including time zero. `ResponseReport` exposes `verdict` and `trigger_path`, which is a shortest path to a trigger or `None` after a complete search without a match. A reachable trigger and a violating cycle can coexist. An absent trigger explains one form of vacuity.
 - `check_response_with_limits(&model, trigger, response, limits)` starts each search with the same configured limits. The trigger search applies only `model_states`. An error in the temporal check prevents the trigger search from starting. An error in the trigger search is returned even if the temporal check completed. Limits do not share a budget across the two searches.
 - `find_terminal(&model, unexpected)` performs a model-only breadth-first search from all initial states. A state is terminal if its real successor list is empty. The predicate is called only on terminal states, including initial terminals, and selects terminals the application considers unexpected. The result is a shortest path, `None` after complete search without a match, or an error. `find_terminal_with_limits(&model, unexpected, limits)` applies only `model_states`. A real action self-loop is an enabled transition. A dead end in the product can result from a failing automaton guard, while a search budget error leaves the search incomplete.
-- `Path::replay(&self, &model)` checks the path length first, then its initial state and every action with its destination. A zero-step path can be valid. A stutter requires unchanged state and no real successors. `Lasso::replay(&self, &model)` checks every path step through the closing action before checking that the zero-based loop index selects a nonempty cycle and the final state equals the loop entry. Action equality is required only for replay. A successful replay establishes that the path is allowed by the model. Evaluating a temporal formula on the replayed infinite word is a separate check.
+- `Path::replay(&self, &model)` checks the path length first, then its initial state and every action with its destination. A zero-step path can be valid. A stutter requires unchanged state and no real successors. `Lasso::replay(&self, &model)` checks every path step through the closing action before checking that the zero-based loop index selects a nonempty cycle and the final state equals the loop entry. Replay compares actions by equality. A successful replay establishes that the path is allowed by the model. Evaluating a temporal formula on the replayed infinite word is a separate check.
 
 `ReplayError` distinguishes `InvalidLength`, `InvalidInitial`, `InvalidStep { index }`, `InvalidStutter { index }`, `InvalidLoopStart { index }`, and `LoopNotClosed`. Action and stutter errors use zero-based step indices. An invalid loop index reports the supplied index.
 
@@ -195,6 +233,7 @@ Evaluate the following 10 formulas at the initial position of each model. The co
 | Time, duality, and nesting | Compare formulas covering initial labels, X p and X X p, ¬(p W q), ¬(p R q), G F p and F G p, responses at the same instant, and empty obligations. |
 | BA and SCC | Distinguish a single visit to an accepting vertex, a nonaccepting cycle, an accepting self-loop, alternating visits to multiple acceptance sets, and visits to only one set. |
 | Search boundary cases | Check empty initial sets, insertion of terminal self-loops, meeting a budget exactly and exceeding it by 1 element, state revisits, and changes to scheduling order. |
+| Fairness | Compare direct expectations and bounded closed-walk enumeration on two-state graphs. Replay each fair counterexample and check its cycle against the fairness assumptions and its infinite word against the original property. |
 | What the tests establish | Distinguish changing one action from making the antecedent unreachable in the [delivery example](delivery.md). |
 
 In Phase A, the independent evaluator was run on its own and the conformance tests were compiled. The conformance tests compare the checker implemented in Phase B with the independent evaluator for every verdict across 228 models × 10 formulas and replay counterexamples for violations. Agreement on small models alone cannot prove soundness or completeness for arbitrary models. [Conformance tests](development.md#checker-conformance-tests)

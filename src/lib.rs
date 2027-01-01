@@ -66,6 +66,28 @@ pub enum Verdict<S, A> {
     Violated(Lasso<S, A>),
 }
 
+/// An assumption that restricts the infinite executions considered by a fair check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fairness<P, A> {
+    /// An action that is eventually always enabled must be taken infinitely often.
+    Weak(A),
+    /// An action that is enabled infinitely often must be taken infinitely often.
+    Strong(A),
+    /// The proposition must hold infinitely often.
+    Justice(P),
+}
+
+/// The result of checking a property over executions that satisfy the fairness assumptions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FairVerdict<S, A> {
+    /// There is a fair execution, and the property holds on every fair execution.
+    Holds,
+    /// A replayable fair execution that violates the property.
+    Violated(Lasso<S, A>),
+    /// There are no fair executions from any initial state.
+    NoFairExecutions,
+}
+
 /// A resource that can be limited during search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
@@ -243,6 +265,39 @@ pub fn check_with_limits<M: Model>(
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
     engine::check(model, property, limits)
+}
+
+/// Checks a property over infinite executions that satisfy every supplied fairness assumption.
+///
+/// The search is unlimited. A real outgoing action enables an equal action, regardless of
+/// destination. Terminal stutters neither enable nor take actions. Justice tests state labels.
+/// The finite prefix can affect the property, but fairness depends only on the infinite suffix.
+///
+/// An empty assumption list gives the same result as [`check`], including its witness and errors.
+pub fn check_fair<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    check_fair_with_limits(model, property, fairness, Limits::default())
+}
+
+/// Runs [`check_fair`] with limits. If no fair violation exists and justice is required, a separate
+/// search checks for a fair execution using the same limits with a fresh budget.
+/// An error in either search makes the result inconclusive.
+pub fn check_fair_with_limits<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    limits: Limits,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    engine::check_fair(model, property, fairness, limits)
 }
 
 type SearchResult<M> = Result<Option<Path<<M as Model>::State, <M as Model>::Action>>, CheckError>;

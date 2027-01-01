@@ -1,8 +1,8 @@
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    atom, CheckError, Formula, Lasso, Limits, Model, Path, ReplayError, Resource, ResponseReport,
-    SearchReport, SearchResult, SearchStats, Step, Verdict,
+    atom, CheckError, FairVerdict, Fairness, Formula, Lasso, Limits, Model, Path, ReplayError,
+    Resource, ResponseReport, SearchReport, SearchResult, SearchStats, Step, Verdict,
 };
 
 mod automaton;
@@ -14,6 +14,18 @@ pub(crate) fn check<M: Model>(
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
     check_with_stats(model, property, limits).result
+}
+
+pub(crate) fn check_fair<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+    _fairness: &[Fairness<M::Atom, M::Action>],
+    _limits: Limits,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    todo!("implement fairness-aware checking")
 }
 
 pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
