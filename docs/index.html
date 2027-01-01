@@ -256,7 +256,7 @@
       </a>
       <nav aria-label="Main navigation">
         <a href="#getting-started">Guide</a>
-        <a href="https://docs.rs/tokimori/0.2.0/tokimori/">API</a>
+        <a href="https://docs.rs/tokimori/0.3.0/tokimori/">API</a>
         <a href="https://github.com/CAPHTECH/tokimori">GitHub <span aria-hidden="true">↗</span></a>
       </nav>
     </div>
@@ -269,7 +269,7 @@
         <p>Check reachability and linear temporal logic in Rust tests. When a property fails, replay the sequence of actions that produced the counterexample.</p>
         <div class="actions">
           <a class="button primary" href="#getting-started">Getting started <span aria-hidden="true">↓</span></a>
-          <a class="button" href="https://docs.rs/tokimori/0.2.0/tokimori/">API docs <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://docs.rs/tokimori/0.3.0/tokimori/">API docs <span aria-hidden="true">↗</span></a>
         </div>
       </div>
 
@@ -348,16 +348,16 @@
       <div class="section-copy">
         <h2 id="guide-title">Use Tokimori in your tests</h2>
         <p>Implement <code>Model</code> with the initial states, permitted transitions, and state predicates. Use <code>find_state</code> for reachability and <code>check</code> for properties over all paths. Use <code>check_response</code> to see the temporal verdict and whether its trigger is reachable.</p>
-        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/README.md#use-it-in-your-tests">Read a complete Rust test <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/README.md#use-it-in-your-tests">Read a complete Rust test <span aria-hidden="true">↗</span></a>
       </div>
       <div class="guide-commands">
         <div>
           <h3>Add the development dependency</h3>
-          <pre><code>cargo add --dev tokimori@0.2.0</code></pre>
+          <pre><code>cargo add --dev tokimori@0.3.0</code></pre>
         </div>
         <div>
           <h3>Run the examples and tests from source</h3>
-          <pre><code>git clone --branch v0.2.0 https://github.com/CAPHTECH/tokimori.git
+          <pre><code>git clone --branch v0.3.0 https://github.com/CAPHTECH/tokimori.git
 cd tokimori
 cargo run --example delivery
 cargo run --example mutual_exclusion
@@ -370,11 +370,15 @@ cargo test</code></pre>
     <section class="specification" aria-labelledby="specification-title">
       <h2 id="specification-title">From a specification to a Rust test</h2>
       <div>
-        <p>xiryu verifies properties of a declared state machine. Tokimori checks the corresponding properties over the transitions and observations you expose from your Rust code. The delivery example shows how to match initial states, enabled actions, and termination across the two checks.</p>
-        <div class="spec-links">
-          <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/docs/delivery.md">Delivery walkthrough</a>
-          <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/docs/README.md">Design overview</a>
-          <a href="https://caphtech.github.io/xiryu/">xiryu</a>
+        <p>Check the formal state machine with xiryu and the Rust implementation with Tokimori. Enable the optional feature to export a Rust counterexample as xiryu trace JSON. Rust tests run with Cargo alone.</p>
+        <div class="guide-commands">
+          <pre><code>cargo add --dev tokimori@0.3.0 --features xiryu</code></pre>
+          <div class="spec-links">
+            <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/docs/xiryu.md">Trace export</a>
+            <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/docs/delivery.md">Delivery walkthrough</a>
+            <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/docs/README.md">Design overview</a>
+            <a href="https://caphtech.github.io/xiryu/">xiryu</a>
+          </div>
         </div>
       </div>
     </section>
@@ -382,14 +386,14 @@ cargo test</code></pre>
 
   <footer>
     <div class="wrap footer-inner">
-      <p>Tokimori · v0.2.0</p>
+      <p>Tokimori · v0.3.0</p>
       <nav aria-label="Project links">
         <a href="https://github.com/CAPHTECH/tokimori">GitHub</a>
-        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/README.md">README</a>
-        <a href="https://docs.rs/tokimori/0.2.0/tokimori/">Docs.rs</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/README.md">README</a>
+        <a href="https://docs.rs/tokimori/0.3.0/tokimori/">Docs.rs</a>
         <a href="https://crates.io/crates/tokimori">crates.io</a>
-        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/LICENSE-MIT">MIT</a>
-        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.2.0/LICENSE-APACHE">Apache 2.0</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/LICENSE-MIT">MIT</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.3.0/LICENSE-APACHE">Apache 2.0</a>
       </nav>
     </div>
   </footer>

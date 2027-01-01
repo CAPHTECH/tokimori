@@ -20,6 +20,7 @@ This is the expected result for the faulty version in the [delivery design examp
 | Set up an agent to write Tokimori tests in your Rust project | [Tokimori skill](../skills/tokimori/SKILL.md) |
 | Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
 | Inspect a response result, replay a witness, find an unexpected stop, or inspect search counts | [Runnable diagnostics example](../examples/diagnostics.rs) |
+| Export a Rust counterexample for xiryu or interpret the per-declaration report | [xiryu integration](xiryu.md) · [Specification-to-test rules](spec-to-test.md) |
 | Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |
 | Review the regression-test models and formulas | [Verification plan](checker.md#verification-plan) |
 
@@ -27,7 +28,7 @@ This is the expected result for the faulty version in the [delivery design examp
 
 Copy the entire `skills/tokimori/` directory into your Rust project. For Codex, copy it to `.agents/skills/tokimori/` and invoke `$tokimori`. For Claude Code, copy it to `.claude/skills/tokimori/` and invoke `/tokimori`. Adding Tokimori as a Cargo dependency does not install the skill.
 
-Provide the original requirement declaration and the code under test. You can use the skill without xiryu by providing the requirement in plain language. The generated Rust tests run independently of xiryu.
+Provide the original requirement declaration and the code under test. You can use the skill without xiryu by providing the requirement in plain language. The resulting Rust tests run independently of the xiryu CLI.
 
 > Write Tokimori tests for `REQ_DELIVERY_01` in `delivery.dsl`, using the transitions in `src/delivery.rs`. Check that accepted deliveries eventually complete and that the `Pending` state is reachable.
 
@@ -45,13 +46,13 @@ Take the property from the specification and the transitions from the code under
 |---|---|
 | A finite model using the implementation's pure transition function | Every execution within the declared initial states, inputs, and observations |
 | A specification model or a hand-written abstract model | Every execution of that model. Check its correspondence with the implementation separately. |
-| A collected finite log | Only the observed interval. Keep finite logs outside the initial release's infinite-path checker. |
+| A collected finite log | Only the observed interval. Use a completed lasso to check an infinite trace that repeats its cycle. |
 
 Tokimori is a single-library Cargo workspace and runs from an ordinary `cargo test` invocation. The checker's conformance tests compare its verdicts with an independent evaluator and replay the returned counterexamples. Tokimori runs without AI, a specification compiler, or an external solver. Automatic conversion of asynchronous services and OS schedulers into state spaces is outside the scope. To model concurrency, enumerate the available actions and execution orders in the model. [Checker conformance tests](development.md#checker-conformance-tests)
 
 ## Roles of xiryu and Tokimori
 
-xiryu verifies properties against a declared state machine. Tokimori checks the same properties against the implementation's transition function. Before comparing verdicts, check that the initial states, the effects of each input, the observations, and the treatment of termination and waiting correspond. xiryu's LTL checker excludes finite runs that end in deadlock. Tokimori adds self-loops at terminal states, so explicitly identify intended stopping points in the specification and detect unintended stops separately.
+xiryu verifies properties against a declared state machine. Tokimori checks the same properties against the implementation's transition function. Before comparing verdicts, check that the initial states, the effects of each input, the observations, and the treatment of termination and waiting correspond. xiryu's LTL checker excludes finite runs that end in deadlock. Tokimori repeats observations at terminal states. Identify intended stopping points in the specification and detect unintended stops separately. The optional `xiryu` Cargo feature exports Rust witnesses through a reviewed mapping, including an explicit formal transition for any terminal stutter. The feature adds no crate dependencies. Use `python3 tools/harness.py example` to compare the delivery specification and implementation and inspect the evidence for each original declaration. [Trace export contract](xiryu.md)
 
 ## Design choices
 
@@ -69,6 +70,7 @@ BA stands for Büchi automaton and SCC stands for strongly connected component.
 | 1 | Finite models, reachability, the product with a hand-written BA, SCCs, and counterexamples | Handle branching, terminal states, and multiple initial states. Replay the counterexample through the action that closes the cycle. |
 | 2 | Formula composition, normalization, tableau construction, and conversion from a generalized Büchi automaton to a BA | Match all 2,280 verdicts in the [independent evaluation and regression tests](checker.md#verification-plan). Pass tests for nested formulas and multiple acceptance sets. |
 | 3 | Use ordinary Rust tests written by AI | The correct version of the [delivery example](delivery.md) passes. The faulty version and the missing trigger are detected for different reasons. |
-| 4 | Generate functions from formal specifications as an optional future feature | Regenerate the same tests from an approved mapping and detect unsupported cases, omissions, and changes. |
+| 4 | Optionally export Rust counterexamples to xiryu and compare declaration-level evidence | Replay and export the retry witness, reject unmapped terminal stutter, and track formal, implementation, and single-trace results for each source declaration. |
+| 5 | Generate functions from formal specifications as an optional future feature | Regenerate the same tests from an approved mapping and detect unsupported cases, omissions, and changes. |
 
-v0.1.0 introduced reachability and LTL checking, including conformance tests for the delivery example and comparisons with the independent evaluator. v0.1.1 added runnable examples and checks of the documented delivery example against the Rust library and the xiryu specifications. v0.2.0 adds a combined response report with a separate trigger path, public witness replay, terminal-state search, and search statistics. Automatic test generation from formal specifications is a future feature. See the [verification record](delivery.md#verification-record) for current checks and the results from the design stage.
+v0.1.0 introduced reachability and LTL checking, including conformance tests for the delivery example and comparisons with the independent evaluator. v0.1.1 added runnable examples and checks of the documented delivery example against the Rust library and the xiryu specifications. v0.2.0 added a combined response report with a separate trigger path, public witness replay, terminal-state search, and search statistics. v0.3.0 adds optional xiryu trace export and per-declaration evidence for the delivery example. Automatic test generation from formal specifications is a future feature. See the [verification record](delivery.md#verification-record) for current checks and the results from the design stage.

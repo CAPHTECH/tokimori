@@ -1,6 +1,6 @@
 # Writing Rust Temporal Logic Tests from xiryu Specifications
 
-[Design overview](README.md) · [Worked example](delivery.md) · [Public API](checker.md#public-api)
+[Design overview](README.md) · [Worked example](delivery.md) · [Public API](checker.md#public-api) · [Trace export](xiryu.md)
 
 ## Principles for writing tests
 
@@ -29,7 +29,7 @@ find_state(&Delivery, Phase::Pending)  Supplementary check for antecedent reacha
 
 ### 1. Inventory the specification declarations
 
-Gather the formal specification version, requirement IDs, declaration locations, the Rust module under test, and the existing tests and adapters. List the declarations in scope and mark each one as translatable, mapping unresolved, or semantics unsupported. Limit the guarantees to what the formal declarations establish.
+Gather the formal specification version and source digest, logical requirement IDs, unique declaration IDs from `#: id:`, original declaration text and line numbers, the Rust module under test, and the existing tests and adapters. A requirement can have multiple declarations, so use the declaration ID to identify each mapping. List the declarations in scope and mark each one as translatable, mapping unresolved, or semantics unsupported. Limit the guarantees to what the formal declarations establish.
 
 For example, in `leads_to state == Pending -> state == Done`, establish whether `Pending` represents one job or a nonempty queue. For multiple jobs, `G(some job accepted → F some job completed)` allows the completion of one job to discharge the obligation for another. For each ID in a finite set, check whether the matching submission and completion can be observed, including when IDs are reused. Leave the declaration pending if no matching observation can be established.
 
@@ -50,7 +50,7 @@ Enumerate all actions allowed by the existing implementation, even if the specif
 
 ### 3. Separate tests by declaration type
 
-Apply these translation rules once the semantics have been confirmed to match. Evaluate `P` and `Q` in each state, including time 0. The initial generator covers cases in which a single state predicate can be registered as one typed atomic proposition.
+Apply these translation rules once the semantics have been confirmed to match. Evaluate `P` and `Q` in each state, including time 0. For these examples, register each state predicate as one typed atomic proposition.
 
 | Meaning in the specification | Tokimori check | Notes |
 |---|---|---|
@@ -74,6 +74,14 @@ The proposed automatic translator excludes bounds in steps, real-time constraint
 - Count only completed checks with a successful verdict as successes. Replay the counterexample's actions against the system under test. Check the initial state, the result of every action, the return from the final state to the period entry, and the proposition values.
 - Determine whether the cause of a failure is in the implementation, the specification, the observation mapping, or the checker. Keep the actions and expected results fixed while investigating the failure.
 
+### 5. Record evidence for each declaration
+
+For the delivery example, run `python3 tools/harness.py example` from the repository root. Each entry in its `requirements` array identifies the original declaration with the `sha256:` digest of the extracted `delivery.dsl` in `source_version`, logical requirement ID, stable declaration ID, line, and declaration text. It names the Rust test, formula, and observations that implement the mapping. Use `tokimori::xiryu::validate_bindings` to confirm that every declaration in the [supported source profile](xiryu.md#validate-a-binding-inventory) has a matching binding. Review the recorded formula and observations against the requirement.
+
+Read the implementation's `check_response` verdict and trigger reachability independently. The formal check covers the declared xiryu model and its reported scope. A formal trace check covers only the submitted path. Keep the assumptions, termination conventions, fairness, and exclusions with those results.
+
+For a returned witness, use `tokimori::xiryu::export_trace` to replay it in Rust and apply the reviewed state and action mapping. Map every step, including the closing transition. Export of a terminal stutter requires a corresponding transition in the formal specification. Compare the reason for any formal trace rejection with the Rust observations and the transition mapping.
+
 ### Request template for AI
 
 ```text
@@ -95,7 +103,7 @@ counterexamples, and what remains unchecked.
 
 ## Future automatic generation
 
-In the first release, people and AI use the tables above and the [worked Rust example](delivery.md). Automation retains the checker's API and the handwritten `Model`. The specification reader runs only during generation.
+Use the tables above and the [worked Rust example](delivery.md) to write tests today. The optional export feature consumes a Rust witness and mapping. A future generator would retain the checker's API and the handwritten `Model` and run its specification reader during generation.
 
 ```text
 xiryu frontend → parsed declarations and provenance → check semantic compatibility
@@ -125,7 +133,7 @@ The key for each generated function combines the specification unit, declaration
 This proposal is based on [the observed output for the delivery example](delivery.md#verification-record). The inputs are the original `.dsl`, the domain definition, the xiryu version, and the mapping to the target Rust model. Resolve any included files at the same version.
 
 1. Run `xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` to inspect the specification and the lowered output. For machine processing, read the `--json` result and the exit code. The verdict and the ability to generate tests are independent. If the specification itself has a counterexample, report it first and keep the test expectation as written.
-2. The proposed generator uses a pinned version of xiryu's declarative frontend to obtain the original declaration, `#: id:`, provenance, and formula. The integration API is unimplemented. The CLI's verdict JSON alone cannot recover the formula. The observed `.xry` output contained `always_eventually` and omitted the ID. Defer generation if the lowered output cannot be traced back to its source.
+2. The proposed generator uses a pinned version of xiryu's declarative frontend to obtain the original declaration, `#: id:`, provenance, and formula. The CLI's verdict JSON alone cannot recover the formula. The observed `.xry` output contained `always_eventually` and omitted the ID. Defer generation if the lowered output cannot be traced back to its source.
 3. Build typed formulas using the mapping below. The project's mapping supplies concrete associations such as `state == Pending` to `Phase::Pending`. Diagnose unsupported macros and arguments, and account explicitly for `assume` and fairness.
 4. On a Core `.xry` file, `xiryu conformance --export-contracts - delivery.xry` helps inspect transition preconditions and postconditions. The observed output contained no list of LTL formulas. For simple equality conditions over enums, as in the delivery example, it can also support comparison of all state-action pairs. Verify any generalization to complex effects separately.
 5. Emit the [main and supplementary checks](delivery.md#tests-from-the-specification). Report separately the xiryu specification verdicts, Rust transition comparisons, and Tokimori all-path checks. If the corresponding action sequence can be reconstructed, use `xiryu trace check --domain state_machine` to determine whether the counterexample is a path in the specification. A transition missing from the specification leaves the Rust implementation's violation in place.

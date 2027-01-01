@@ -12,7 +12,7 @@ Add Tokimori as a crates.io development dependency in your project's `Cargo.toml
 
 ```toml
 [dev-dependencies]
-tokimori = "0.2.0"
+tokimori = "0.3.0"
 ```
 
 If you have a Tokimori checkout alongside your Rust project, you can use a local path.
@@ -99,13 +99,26 @@ The delivery and mutual exclusion examples list the states and actions of a coun
 
 ## Specifications with xiryu
 
-[xiryu](https://caphtech.github.io/xiryu/) checks a formal specification against its declared state machine. With Tokimori, you express the corresponding property in Rust and check the transitions and observations of the code under test. When comparing the two, align the initial states, enabled actions, and treatment of termination. Tokimori does not require xiryu at runtime.
+[xiryu](https://caphtech.github.io/xiryu/) checks a formal specification against its declared state machine. Express the corresponding property in Rust and test the implementation through its transitions and observations. Align the initial states, enabled actions, and treatment of termination before comparing results.
 
-From the repository root, run the Rust conformance test to check the three delivery variants. Use the development harness to check the documented Rust tests and compare the returned retry counterexample with the xiryu specifications.
+For trace export, enable the optional Cargo feature. Default features are empty. The `tokimori::xiryu` module adds no dependencies and ordinary Rust tests run with Cargo alone.
+
+```toml
+[dev-dependencies]
+tokimori = { version = "0.3.0", features = ["xiryu"] }
+```
+
+Use `export_trace` with a reviewed mapping from Rust states and steps to formal state and transition names. The exported JSON preserves the initial state, the closing action, and the loop entry. A terminal stutter requires an explicit corresponding transition in the formal model. Use `validate_bindings` to check that each supported source declaration has one reviewed test binding. See the [adapter contract](https://github.com/CAPHTECH/tokimori/blob/main/docs/xiryu.md).
+
+From the repository root, run the Rust delivery tests, export the retry witness, or run the full delivery comparison with the xiryu CLI installed.
 
 ```sh
 cargo test --test conformance delivery::
+cargo run --example delivery --features xiryu
+python3 tools/harness.py example
 ```
+
+The delivery example prints the exported retry trace as a single JSON line. The harness's `requirements` report links each original declaration and source digest to its named Rust test, formula, and observations. It reports the implementation verdict and trigger reachability separately from the formal specification check and the formal check of a submitted trace. Read those results alongside their assumptions, termination rules, fairness, and exclusions.
 
 - [Delivery specification, Rust transitions, and counterexamples](https://github.com/CAPHTECH/tokimori/blob/main/docs/delivery.md)
 - [Mapping xiryu specifications to Rust tests](https://github.com/CAPHTECH/tokimori/blob/main/docs/spec-to-test.md)

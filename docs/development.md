@@ -6,7 +6,7 @@ Run the commands from the repository root. The harness uses the Python standard 
 
 ## BoDD workflow
 
-Phase A established the [public contract and formula builders](../src/lib.rs) in a single-package Cargo workspace and settled the conformance tests. Phase B implemented the searches in [`src/engine/`](../src/engine/). The [BoDD manifest](../bodd.toml) fixes the public contract, the [conformance tests and runner](../tests/conformance.rs), the specification, and the Cargo configuration. Only `src/engine/` is replaceable.
+Phase A fixes the [checker contract and formula builders](../src/lib.rs), the [xiryu adapter contract](../src/xiryu.rs), and their conformance tests in a single-package Cargo workspace. The [BoDD manifest](../bodd.toml) records the fixed specification, contracts, tests, and Cargo configuration. Phase B implements these contracts in the replaceable paths [`src/engine/`](../src/engine/) and [`src/xiryu/`](../src/xiryu/).
 
 1. **Phase A — Define the boundary and conformance tests.** Mark open questions as `[Q1]`, `[Q2]`, and so on. Define types, errors, traits, and any side-effect boundaries. Specify where to observe state, effects, and action order. Ground expected results in requirements or invariants and keep the conformance tests independent of the implementation. Provide a test runner and leave implementation stubs empty. Resolve all open questions and complete the conformance tests before recording the fixed paths, implementation paths, and baseline commit.
 2. **Phase B — Implement against the fixed boundary.** Use a separate working context and change only the implementation paths. Check the diff against the baseline and inspect untracked files to verify scope. Run the Phase A test runner and verify that the target suite contains at least one test and that every target test ran and passed. Also verify that `python3 tools/harness.py rust` passes.
@@ -20,7 +20,7 @@ For the checker, conformance tests read the initial state labels according to th
 
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
-Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs).
+Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
 
 In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
@@ -36,7 +36,8 @@ cargo test --workspace --no-run
 | Run a quick check while editing | `python3 tools/harness.py --quick` |
 | Check the delivery example and Rust library | `python3 tools/harness.py` |
 | Check only the Rust library | `python3 tools/harness.py rust` |
-| Check only the delivery example | `python3 tools/harness.py example` |
+| Check only the delivery example and see its declaration-level evidence | `python3 tools/harness.py example` |
+| Print the exported delivery retry witness | `cargo run --example delivery --features xiryu` |
 | Cross-check all total three-state graphs | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
@@ -47,7 +48,7 @@ The default scope is `all`. With any scope, `--quick` skips complexity and cover
 
 ## CI and detailed local checks
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, Clippy, tests and doctests, all three runnable examples, rustdoc, and the Cargo package build. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check).
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check).
 
 To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 
@@ -61,7 +62,7 @@ The hook saves stdout from the latest hook run to `target/harness/last.json`. On
 
 ## Setup
 
-The verified environment uses Python 3.13, Rust 1.99.1, and xiryu 0.15.0. The harness expects Python 3.10 or later. The `example` and `all` harness scopes use [xiryu](https://caphtech.github.io/xiryu/) and its built-in `state_machine` domain to check the delivery specification and traces. The runnable examples use Cargo alone.
+The verified environment uses Python 3.13, Rust 1.99.1, and xiryu 0.15.0. The harness expects Python 3.10 or later. The `example` and `all` harness scopes use [xiryu](https://caphtech.github.io/xiryu/) and its built-in `state_machine` domain to check the delivery specification and traces. The runnable examples use Cargo alone, including the delivery example with the optional `xiryu` Cargo feature.
 
 ```sh
 rustup component add rustfmt clippy
@@ -86,7 +87,7 @@ The harness does not install tools. Cargo needs write access for build artifacts
 
 The `all` and `example` scopes extract the DSL, example counterexample JSON, Rust transition function, and independent transition test from the [delivery example](delivery.md) and run them in a temporary directory. Missing or duplicate required code blocks fail the check. The independent Rust test compares all 4 states × 3 actions with the expected table reviewed against the specification.
 
-With the Tokimori crate present, both scopes also build the four Rust code blocks together against the local crate and require all four documented tests to pass. The harness changes the retry transition in a temporary copy of the documented Rust code, obtains a counterexample from Tokimori, and maps its states, actions, and cycle entry to the xiryu trace format. It verifies both the documented trace and the mapped counterexample against the original and retry specifications. These checks also run with `--quick`. A design-only checkout runs the independent transition test and the documented trace checks.
+With the Tokimori crate present, both scopes also build the four Rust code blocks together against the local crate and require all four documented tests to pass. The harness changes the retry transition in a temporary copy of the documented Rust code and obtains a counterexample from Tokimori. The public [trace exporter](xiryu.md#export-a-lasso) replays the counterexample and maps its states, actions, and cycle entry to the xiryu trace format. The harness invokes the xiryu CLI to verify both the documented trace and the exported counterexample against the original and retry specifications. These checks also run with `--quick`. A design-only checkout runs the independent transition test and the documented trace checks.
 
 | xiryu input | Expected result | Exit code |
 |---|---|---:|
@@ -97,6 +98,8 @@ With the Tokimori crate present, both scopes also build the four Rust code block
 | Same trace against the retry variant | PROPERTY_VIOLATED | 1 |
 
 Each case passes only when both its result and exit code match. VACUOUS means the property was not evaluated and is expected only when the submit action is missing. The specification and action mapping are synchronized manually. When the crate is present, the report includes the four-test result under `delivery_integration.tests`, the translated trace under `delivery_integration.counterexample`, and its two xiryu results under `delivery_integration.trace_checks`.
+
+The top-level `requirements` array accounts for each original source declaration. Its entries identify the source file and its `sha256:` digest, the logical requirement and unique declaration IDs, and the line and original declaration. They record the test, trigger test, formula, and observations along with assumptions, termination, fairness, and exclusions. Read `formal` for the specification checks, `implementation` for the delivery and retry response verdicts and their separate trigger reachability, and `trace_checks` for the formal checks of the exported `counterexample`.
 
 ### Three-state graph cross-check
 
@@ -111,7 +114,7 @@ Enumerate all 343 directed graphs on `s0`, `s1`, and `s2` in which each state ha
 
 Use xiryu's `ltl_complete` mode with `steps 6` and no extra assumptions or fairness rules. For inevitability, the independent calculation looks for a path from `s0` to a cycle, with both the prefix and the cycle avoiding `s2`. For a response violation, it looks for a path from a reachable `s1` to a cycle with no later `s2`. The path to `s1` may visit `s2` before the trigger. Compare individual results, including trigger reachability. Cross-check the response API against `check` and `find_state` and replay returned paths through the public Rust API. The totals are a cross-check.
 
-Independently replay every Tokimori counterexample. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Submit all 488 witnesses from the total graphs to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
+Independently replay every Tokimori counterexample. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Export all 488 witnesses from the total graphs using the public adapter and compare the JSON with the independently constructed trace. Submit every witness to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
 
 Separate controls cover both checks on graphs that differ only in their terminal behavior.
 
@@ -121,7 +124,7 @@ Separate controls cover both checks on graphs that differ only in their terminal
 | The same branching graph with an explicit self-loop at `s1` | Violated | VIOLATION |
 | Only `s0 -> s1`, with `s1` terminal and `s2` unreachable | Violated | VACUOUS |
 
-Tokimori repeats the terminal state, while xiryu considers infinite runs with explicit transitions. Replay terminal witnesses against the Tokimori model. Submit the two explicit-loop witnesses to xiryu as additional controls, separate from the 488 exhaustive witnesses.
+Tokimori repeats the terminal state, while xiryu considers infinite runs with explicit transitions. Replay terminal witnesses against the Tokimori model and require the adapter to reject their unmapped synthetic stutter. Submit the two explicit-loop witnesses to xiryu as additional controls, separate from the 488 exhaustive witnesses.
 
 ### Rust
 

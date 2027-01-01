@@ -4,7 +4,7 @@ Use this reference when the request asks for xiryu integration or supplies xiryu
 
 ## Keep the provenance
 
-Record the specification file and version, domain, requirement ID, original declaration, and position. Link that record to the Rust test name, formula, and observed propositions. Use the declaration's semantics to derive the formula. CLI verdict JSON reports a result and is insufficient to reconstruct the property. Report unresolved declarations or unsupported constructs individually.
+Record the specification file, version and SHA-256 digest, domain, logical requirement ID, declaration ID from `#: id:`, original declaration, and line. Link that record to the Rust test name, formula, and observed propositions. Use the optional feature's `validate_bindings` for an inventory in the supported `state_machine` source profile. Check the test, formula, and observations against the declaration during review. Use the declaration's semantics to derive the formula. CLI verdict JSON reports a result and is insufficient to reconstruct the property. Report unresolved declarations or unsupported constructs individually.
 
 For an agreed `state_machine` mapping, `leads_to P -> Q` corresponds to `G(P → F Q)` with same-step response allowed. `check_response` checks that formula and provides separate trigger reachability evidence. Verify that the Rust propositions observe the matching (request, response) pair and that the steps, initial states, and input choices agree with the specification. Confirm any other declared pattern with the applicable xiryu domain semantics before translating it.
 
@@ -23,6 +23,8 @@ Record the mode, result, reported scope, exclusions, and relevant assumptions. F
 
 ## Compare a specific counterexample
 
-Replay the Rust lasso first. Begin the xiryu trace with its initial state. For each subsequent state, map the action and resulting state to the source transition and fields, including the action that closes the loop. Carry over the loop entry index. Map a Tokimori stutter only when the formal specification has a corresponding terminal self-loop. If the action mapping is ambiguous or missing, report where conversion stopped. See the [Tokimori delivery trace JSON and replay commands](https://github.com/CAPHTECH/tokimori/blob/v0.2.0/docs/delivery.md#checking-the-counterexample-with-xiryu).
+Replay the Rust lasso first. With the optional `xiryu` Cargo feature, use `tokimori::xiryu::export_trace` with reviewed functions that map Rust states and steps to formal state and transition names. Include the transition that closes the loop and retain its entry index. Map a Tokimori stutter only when the formal specification has a corresponding terminal self-loop. If the action mapping is ambiguous or missing, report where export stopped. [Tokimori trace export contract](https://github.com/CAPHTECH/tokimori/blob/v0.3.0/docs/xiryu.md)
+
+In a Tokimori checkout, `cargo run --example delivery --features xiryu` exports the retry witness, and `python3 tools/harness.py example` checks the delivery comparison with the CLI installed. The harness links each source declaration to its Rust test, formula, and observations under `requirements`. Read the implementation verdict and trigger result separately from the formal specification and single-trace check results. Include the assumptions, termination, fairness, and exclusions when reporting those results.
 
 `PROPERTY_VIOLATED` is evidence about the submitted formal trace. For `INVALID_TRACE`, locate the first rejected step and compare source guards, Rust behavior, assumptions, labels, and loop closure. A formal rejection leaves the Rust result intact and may expose a specification-to-model mismatch.
