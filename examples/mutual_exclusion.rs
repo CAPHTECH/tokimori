@@ -1,4 +1,4 @@
-use tokimori::{atom, check, Model, Step, Verdict};
+use tokimori::{atom, check, check_fair, FairVerdict, Fairness, Model, Step, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Process {
@@ -73,6 +73,9 @@ fn main() {
     let Verdict::Violated(lasso) = check(&Lock, &progress).expect("check progress for B") else {
         panic!("expected a starvation counterexample for B");
     };
+    lasso
+        .replay(&Lock)
+        .expect("replay starvation through loop closure");
     assert!(lasso.path.states[lasso.loop_start..]
         .iter()
         .all(|state| state[B as usize] == Waiting));
@@ -92,4 +95,40 @@ fn main() {
         .last()
         .expect("the counterexample must have a final state");
     println!("    A={a:?} B={b:?} ↩ [{}]", lasso.loop_start);
+
+    let acquire = (B, Operation::Acquire);
+    let FairVerdict::Violated(weak_lasso) =
+        check_fair(&Lock, &progress, &[Fairness::Weak(acquire)]).expect("check weak fairness")
+    else {
+        panic!("expected starvation under weak fairness");
+    };
+    weak_lasso
+        .replay(&Lock)
+        .expect("replay the weakly fair witness through loop closure");
+    let cycle_steps = &weak_lasso.path.steps[weak_lasso.loop_start..];
+    let cycle_states = &weak_lasso.path.states[weak_lasso.loop_start..weak_lasso.path.steps.len()];
+    let enabled_positions = cycle_states
+        .iter()
+        .filter(|state| {
+            Lock.successors(state)
+                .iter()
+                .any(|(action, _)| *action == acquire)
+        })
+        .count();
+    assert!(enabled_positions > 0 && enabled_positions < cycle_states.len());
+    assert!(!cycle_steps.contains(&Step::Action(acquire)));
+    assert!(cycle_states
+        .iter()
+        .any(|state| Lock.holds(state, &(B, Waiting))));
+    assert!(cycle_states
+        .iter()
+        .all(|state| !Lock.holds(state, &(B, Holding))));
+    println!("Weak fairness still allows starvation: B can acquire only intermittently");
+
+    let strong =
+        check_fair(&Lock, &progress, &[Fairness::Strong(acquire)]).expect("check strong fairness");
+    assert_eq!(strong, FairVerdict::Holds);
+    println!(
+        "With strong fairness for B's acquire action, every waiting B eventually holds the lock"
+    );
 }

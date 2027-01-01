@@ -65,7 +65,21 @@ Apply these translation rules once the semantics have been confirmed to match. E
 
 For a response property with an antecedent, add a supplementary test for the antecedent's reachability. If the antecedent is intentionally unreachable, document that assumption and its rationale before setting the expectation for the supplementary test. Reaching the antecedent rules out this one cause of vacuity.
 
-The proposed automatic translator excludes bounds in steps, real-time constraints, responses under weak fairness, histories and relations between states, branching temporal logic, probabilities, and unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer automatic translation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
+The proposed automatic translator excludes bounds in steps, real-time constraints, fairness assumptions, histories and relations between states, branching temporal logic, probabilities, and unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer automatic translation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
+
+#### Check explicit fairness assumptions
+
+Keep the temporal formula and the assumptions separate. Use `check_fair(model, &formula, &assumptions)` when the declared requirement restricts the executions it quantifies over. Use `check` for properties over all executions. Report an unresolved mapping if the source meaning or the required observations are unclear.
+
+| Source condition, after alignment | Reviewed Rust mapping |
+|---|---|
+| `weak_fair take` | `Fairness::Weak(action)`, requiring infinitely many occurrences when `action` is eventually always enabled |
+| `strong_fair take` | `Fairness::Strong(action)`, requiring infinitely many occurrences when `action` is enabled infinitely often |
+| `fair P` | `Fairness::Justice(P)`, where `P` must recur infinitely often |
+
+For action fairness, compare enablement from every real outgoing transition and confirm that action equality matches the formal transition, including any payload. For justice, confirm the state observation and whether termination can make the label recur through stuttering. Replay a returned fair counterexample through its closing step and check both fairness on the cycle and the falsity of the property on the full infinite execution. [Fairness-aware checks](checker.md#fairness-aware-checks) · [Worked scheduler comparison](xiryu.md#compare-a-scheduler-with-explicit-fairness)
+
+Expect `FairVerdict::Holds` for a successful fair check. `NoFairExecutions` identifies inconsistent or unrealizable assumptions in the model. A trigger or terminal state reported by a separate reachability check may have no fair continuation. Conversely, a fair execution can exist without ever reaching the trigger of a response property. Record the reachability and fair verdicts separately.
 
 ### 4. Review the tests
 
@@ -134,7 +148,7 @@ This proposal is based on [the observed output for the delivery example](deliver
 
 1. Run `xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` to inspect the specification and the lowered output. For machine processing, read the `--json` result and the exit code. The verdict and the ability to generate tests are independent. If the specification itself has a counterexample, report it first and keep the test expectation as written.
 2. The proposed generator uses a pinned version of xiryu's declarative frontend to obtain the original declaration, `#: id:`, provenance, and formula. The CLI's verdict JSON alone cannot recover the formula. The observed `.xry` output contained `always_eventually` and omitted the ID. Defer generation if the lowered output cannot be traced back to its source.
-3. Build typed formulas using the mapping below. The project's mapping supplies concrete associations such as `state == Pending` to `Phase::Pending`. Diagnose unsupported macros and arguments, and account explicitly for `assume` and fairness.
+3. Build typed formulas using the mapping below. The project's mapping supplies concrete associations such as `state == Pending` to `Phase::Pending`. Diagnose unsupported macros and arguments. Account explicitly for `assume` and defer declarations with fairness to reviewed, handwritten checks.
 4. On a Core `.xry` file, `xiryu conformance --export-contracts - delivery.xry` helps inspect transition preconditions and postconditions. The observed output contained no list of LTL formulas. For simple equality conditions over enums, as in the delivery example, it can also support comparison of all state-action pairs. Verify any generalization to complex effects separately.
 5. Emit the [main and supplementary checks](delivery.md#tests-from-the-specification). Report separately the xiryu specification verdicts, Rust transition comparisons, and Tokimori all-path checks. If the corresponding action sequence can be reconstructed, use `xiryu trace check --domain state_machine` to determine whether the counterexample is a path in the specification. A transition missing from the specification leaves the Rust implementation's violation in place.
 

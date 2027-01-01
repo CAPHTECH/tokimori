@@ -16,6 +16,12 @@ Record the original requirement, its path quantifier, the trigger and response o
 
 Pass a constructed formula to `check(&model, &formula)`. Use `not`, `and`, `or`, `implies`, and `next` to combine observations. Use `Formula::truth()` and `Formula::falsity()` for constants.
 
+## Explicit fairness assumptions
+
+Use `check_fair(&model, &formula, &assumptions)` for a property quantified over fair executions. Supply only assumptions stated or agreed in the requirement. Use `Fairness::Weak(action)` when an action that is eventually always enabled must occur infinitely often, `Fairness::Strong(action)` when an action enabled infinitely often must occur infinitely often, and `Fairness::Justice(atom)` when a state proposition must recur infinitely often. Action values must implement `Eq` and match real model transitions. Include all outgoing transitions when determining enablement.
+
+Expect `FairVerdict::Holds` only when there is a fair execution and all fair executions satisfy the property. Record `NoFairExecutions` explicitly if the assumptions admit none. Check antecedent reachability and unexpected terminals separately. Those model searches can return paths with no fair continuation. At a terminal state, stuttering repeats state labels for justice and enables or takes no action. [Checker contract](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/checker.md#fairness-aware-checks)
+
 ## Common mistranslations
 
 - A successful example proves only that the example can happen. Check whether the requirement says some path, every path, or every trigger on every path.

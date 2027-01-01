@@ -2,9 +2,7 @@
 
 Enable Tokimori's `xiryu` Cargo feature to export Rust counterexamples to xiryu's
 `state_machine` trace format and to check the inventory of reviewed test bindings.
-The feature is off by default. The existing checker, witness types, and search
-semantics are preserved. Both adapter functions work in memory and add no
-dependencies. Keeping the adapter in the same crate lets it use the public
+The feature is off by default. Both adapter functions work in memory and add no dependencies. Keeping the adapter in the same crate lets it use the public
 witness types while avoiding a second package and release.
 
 See the [Rust module example](../src/xiryu.rs) for a complete call to both functions.
@@ -105,3 +103,64 @@ other property forms, and multi-line declarations. The adapter checks the
 inventory against the source text. xiryu validates the machine and its
 properties. Human review establishes that the recorded Rust tests, formulas,
 and observations reflect the declarations.
+
+## Compare a scheduler with explicit fairness
+
+The [`aligned_scheduler` test](../tests/fairness.rs) compares five checks of
+`F P` from `ready`. In Rust, `P` labels `done`, `Q` labels `never`, and
+`Action::Acquire(0)` represents `take`. The test supplies its assumptions
+to `check_fair` manually. The xiryu adapter's binding validator excludes
+this fairness syntax.
+
+Save the following as `scheduler.dsl`.
+
+```text
+mode ltl_complete
+steps 20
+states ready, busy, done, never
+initial ready
+transition wait: ready -> busy
+transition back: busy -> ready
+transition take: ready -> done
+transition hold: done -> done
+inevitable state == done
+```
+
+Run the Rust test from the Tokimori checkout.
+
+```sh
+cargo test --test fairness aligned_scheduler -- --exact
+```
+
+With xiryu 0.15.0, check the baseline with the command below. To reproduce each
+other row, insert its directive on the line before `inevitable` in a separate
+copy of the file and run the same command with that file.
+
+```sh
+xiryu --version
+xiryu check --domain state_machine --json scheduler.dsl
+```
+
+| xiryu directive | Rust assumptions | xiryu status (exit code) | Tokimori verdict |
+|---|---|---|---|
+| None | `&[]` | `VIOLATION` (1) | `Violated` |
+| `weak_fair take` | `&[Weak(TAKE)]` | `VIOLATION` (1) | `Violated` |
+| `strong_fair take` | `&[Strong(TAKE)]` | `VERIFIED` (0) | `Holds` |
+| `fair state == done` | `&[Justice(P)]` | `VERIFIED` (0) | `Holds` |
+| `fair state == never` | `&[Justice(Q)]` | `VACUOUS` (3) | `NoFairExecutions` |
+
+The `wait`–`back` cycle enables `take` only at `ready` and never takes it.
+Strong fairness excludes this cycle. Justice for `done` also excludes it, and
+both assumptions admit a run that takes `take` and repeats `hold`. Every
+reachable state has a successor, so the two tools have the same modeled
+infinite executions despite their different treatment of terminal states.
+
+Inspect xiryu's `scope` for each result. The violations report one 20-step
+lasso. Both `VERIFIED` rows report unbounded scope over the fair runs of this
+specification, using the completeness bound of 20 steps. The `VACUOUS` row
+reports no fair lasso at 20 steps, with no property check. In this model
+`never` is unreachable by construction because it is neither initial nor
+the destination of a transition. That establishes why the two tools agree
+in this case. In general a bounded `VACUOUS` result may miss longer fair
+executions. Compare only after checking the source assumptions, enabled
+actions, termination, and reported scope. [Fairness-aware checks](checker.md#fairness-aware-checks)

@@ -10,7 +10,7 @@
 
 ## Runnable sensitivity fixture
 
-Requirement `QUEUE-1` says every requested job eventually completes. This fixture supplies a toy implementation and two deliberate faults for testing the model and formula. In a product test, call the product's existing transition function from the adapter. In a Rust 2021 or later project, add `tokimori = "0.3.0"` to `[dev-dependencies]`. Save this as `tests/queue_model.rs` and run `cargo test --test queue_model`.
+Requirement `QUEUE-1` says every requested job eventually completes. This fixture supplies a toy implementation and two deliberate faults for testing the model and formula. In a product test, call the product's existing transition function from the adapter. In a Rust 2021 or later project, add `tokimori = "0.4.0"` to `[dev-dependencies]`. Save this as `tests/queue_model.rs` and run `cargo test --test queue_model`.
 
 ```rust
 use tokimori::{check_response, find_state_with_stats, find_terminal, CheckError, Limits, Model, Resource, Verdict};

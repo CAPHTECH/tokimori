@@ -4,7 +4,7 @@ Tokimori checks reachability and linear temporal logic (LTL) properties of finit
 
 Implement `Model` to expose transitions and state predicates. Given a property, `check` builds a Büchi automaton for its negation and searches the product with the model for an accepting cycle.
 
-[Project website](https://caphtech.github.io/tokimori/)
+[Project website](https://caphtech.github.io/tokimori/) · [crates.io](https://crates.io/crates/tokimori/0.4.0) · [API docs](https://docs.rs/tokimori/0.4.0/tokimori/)
 
 ## Use it in your tests
 
@@ -12,7 +12,7 @@ Add Tokimori as a crates.io development dependency in your project's `Cargo.toml
 
 ```toml
 [dev-dependencies]
-tokimori = "0.3.0"
+tokimori = "0.4.0"
 ```
 
 If you have a Tokimori checkout alongside your Rust project, you can use a local path.
@@ -79,12 +79,57 @@ fn main() {
 
 Provide at least one initial state and a finite set of reachable states. Tokimori assumes no implicit fairness. Waiting at a nonterminal state requires an explicit transition. Search cost depends on the reachable state space, and building the automaton can take exponential time in the size of the formula.
 
+## Check a property under fairness assumptions
+
+Use `check_fair` when the requirement explicitly assumes a scheduling or recurrence condition. In this model the job can wait repeatedly, and `finish` is enabled at each waiting position. Weak fairness for `finish` rules out waiting forever.
+
+```rust
+use tokimori::{atom, check_fair, FairVerdict, Fairness, Model};
+
+struct Job;
+
+impl Model for Job {
+    type State = bool;
+    type Action = &'static str;
+    type Atom = ();
+
+    fn initial(&self) -> Vec<bool> {
+        vec![false]
+    }
+
+    fn successors(&self, done: &bool) -> Vec<(&'static str, bool)> {
+        if *done {
+            Vec::new()
+        } else {
+            vec![("wait", false), ("finish", true)]
+        }
+    }
+
+    fn holds(&self, done: &bool, _: &()) -> bool {
+        *done
+    }
+}
+
+fn main() {
+    let eventually_done = atom(()).eventually();
+    let verdict = check_fair(&Job, &eventually_done, &[Fairness::Weak("finish")])
+        .expect("check job completion under weak fairness");
+    assert_eq!(verdict, FairVerdict::Holds);
+}
+```
+
+`Weak(action)` requires the action to be taken infinitely often if it is eventually always enabled. `Strong(action)` requires it to be taken infinitely often if it is enabled infinitely often. In the mutual exclusion example B can still starve under weak fairness because A repeatedly takes the lock, making B's acquire action unavailable at some positions. Strong fairness excludes that execution. `Justice(atom)` requires the state predicate to hold infinitely often.
+
+A `FairVerdict::Holds` means some fair execution exists and the property holds on every fair execution. A `Violated(lasso)` gives a fair counterexample. `NoFairExecutions` means no execution satisfies all the assumptions, and an error means the search could not decide. An empty assumption list agrees with `check`. Actions use equality (`Eq`) to match enabled and taken actions.
+
+`find_state` and `find_terminal` still search the model directly. A reachable trigger or terminal need not lie on a fair execution. Terminal stuttering repeats the state's observations for justice and the property, with no action enabled or taken. [Fairness-aware checker contract](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/checker.md#fairness-aware-checks) · [Checker benchmarks](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/benchmarks.md)
+
 ## Try the examples
 
 Run the examples with Cargo from a source checkout.
 
 ```sh
-git clone https://github.com/CAPHTECH/tokimori.git
+git clone --branch v0.4.0 https://github.com/CAPHTECH/tokimori.git
 cd tokimori
 cargo run --example delivery
 cargo run --example mutual_exclusion
@@ -92,23 +137,23 @@ cargo run --example diagnostics
 ```
 
 - The delivery example distinguishes success, a violation caused by indefinite retries, and vacuous truth when the system cannot accept a job.
-- The mutual exclusion example confirms that two processes never hold the lock at the same time. It also finds a counterexample in which A repeatedly acquires the lock while B keeps waiting.
+- The mutual exclusion example checks safety and compares starvation without fairness, under weak fairness, and under strong fairness.
 - The diagnostics example reports a response verdict alongside the trigger path, replays witnesses, locates an unexpected stop, and compares counts from completed and budget-limited searches.
 
 The delivery and mutual exclusion examples list the states and actions of a counterexample in order. In those examples, `↩ [n]` means the steps repeat from position `n`.
 
 ## Specifications with xiryu
 
-[xiryu](https://caphtech.github.io/xiryu/) checks a formal specification against its declared state machine. Express the corresponding property in Rust and test the implementation through its transitions and observations. Align the initial states, enabled actions, and treatment of termination before comparing results.
+[xiryu](https://caphtech.github.io/xiryu/) checks a formal specification against its declared state machine. Express the corresponding property in Rust and test the implementation through its transitions and observations. Align the initial states, enabled actions, termination, and any declared fairness conditions before comparing results. Supply reviewed fairness assumptions explicitly to `check_fair`.
 
 For trace export, enable the optional Cargo feature. Default features are empty. The `tokimori::xiryu` module adds no dependencies and ordinary Rust tests run with Cargo alone.
 
 ```toml
 [dev-dependencies]
-tokimori = { version = "0.3.0", features = ["xiryu"] }
+tokimori = { version = "0.4.0", features = ["xiryu"] }
 ```
 
-Use `export_trace` with a reviewed mapping from Rust states and steps to formal state and transition names. The exported JSON preserves the initial state, the closing action, and the loop entry. A terminal stutter requires an explicit corresponding transition in the formal model. Use `validate_bindings` to check that each supported source declaration has one reviewed test binding. See the [adapter contract](https://github.com/CAPHTECH/tokimori/blob/main/docs/xiryu.md).
+Use `export_trace` with a reviewed mapping from Rust states and steps to formal state and transition names. The exported JSON preserves the initial state, the closing action, and the loop entry. A terminal stutter requires an explicit corresponding transition in the formal model. Use `validate_bindings` to check that each declaration in the supported delivery profile has one reviewed test binding. The profile excludes fairness declarations. [Adapter contract and scheduler comparison](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/xiryu.md)
 
 From the repository root, run the Rust delivery tests, export the retry witness, or run the full delivery comparison with the xiryu CLI installed.
 
@@ -120,11 +165,15 @@ python3 tools/harness.py example
 
 The delivery example prints the exported retry trace as a single JSON line. The harness's `requirements` report links each original declaration and source digest to its named Rust test, formula, and observations. It reports the implementation verdict and trigger reachability separately from the formal specification check and the formal check of a submitted trace. Read those results alongside their assumptions, termination rules, fairness, and exclusions.
 
-- [Delivery specification, Rust transitions, and counterexamples](https://github.com/CAPHTECH/tokimori/blob/main/docs/delivery.md)
-- [Mapping xiryu specifications to Rust tests](https://github.com/CAPHTECH/tokimori/blob/main/docs/spec-to-test.md)
-- [Checker design and public contract](https://github.com/CAPHTECH/tokimori/blob/main/docs/checker.md)
-- [Development checks, including xiryu](https://github.com/CAPHTECH/tokimori/blob/main/docs/development.md)
+- [Delivery specification, Rust transitions, and counterexamples](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/delivery.md)
+- [Mapping xiryu specifications to Rust tests](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/spec-to-test.md)
+- [Checker design and public contract](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/checker.md)
+- [Development checks, including xiryu](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/development.md)
+
+## Use the Tokimori skill
+
+Copy the entire [Tokimori skill directory](https://github.com/CAPHTECH/tokimori/tree/v0.4.0/skills/tokimori) from the v0.4.0 source checkout into your Rust project. Use `.agents/skills/tokimori/` for Codex and invoke `$tokimori`, or use `.claude/skills/tokimori/` for Claude Code and invoke `/tokimori`. Cargo installs only the Rust dependency.
 
 ## License
 
-Tokimori is available under either the MIT license ([LICENSE-MIT](https://github.com/CAPHTECH/tokimori/blob/main/LICENSE-MIT)) or Apache License 2.0 ([LICENSE-APACHE](https://github.com/CAPHTECH/tokimori/blob/main/LICENSE-APACHE)), at your option.
+Tokimori is available under either the MIT license ([LICENSE-MIT](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/LICENSE-MIT)) or Apache License 2.0 ([LICENSE-APACHE](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/LICENSE-APACHE)), at your option.

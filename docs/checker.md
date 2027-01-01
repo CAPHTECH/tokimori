@@ -205,9 +205,19 @@ return Holds
 - Key visited vertices by the model state and BA state, including the acceptance set index. Use `holds` to check the positive and negative propositions in the guard without constructing the power set of all propositions.
 - The initial release keeps adjacency lists for the reachable subgraph and finds strongly connected components (SCCs) with an iterative implementation of Kosaraju's algorithm. Storing reverse edges lets the implementation separate search from counterexample reconstruction. After graph construction, time and space are both `O(|V| + |E|)`. Converting a formula takes exponential time in the worst case, and the product has at most `|S| × |Q|` vertices.
 
+### Searching the product under fairness assumptions
+
+Start with the full reachable product and its parent links. For each cyclic SCC with an accepting vertex, look for a state with each required justice label and either a matching internal edge or a disabled state for each weak action assumption. Test enablement against the full outgoing list of each cyclic product vertex. This includes actions on edges that leave the component or enter a vertex whose later guard fails.
+
+If an SCC has no internal edge for a strong action assumption, no fair cycle in that SCC can visit a vertex enabling that action. Remove those vertices from the cycle search and recompute SCCs. Repeat until a suitable component is found or no further removals are possible. The reachable prefix still uses the original parent links and may cross removed vertices. For a witness, start at the accepting vertex and use breadth-first searches within its component to visit the selected states and take the selected edges, then return to the accepting vertex. The resulting closed walk may visit a vertex more than once.
+
+For a product of `V` vertices and `E` edges with `k` fairness assumptions, there are at most `V + 1` SCC passes. Each pass takes `O((k + 1)(V + E))` time including assumption checks. Witness routing takes another `O((k + 1)(V + E))` time. Graph and auxiliary space are `O(V + E + k)`, with up to `O((k + 1)V)` space for the witness. These bounds apply after constructing each product and assume unit-cost model observations and action comparisons.
+
+If the violation search completes without a witness and justice was specified, search separately for a fair execution by checking `Formula::falsity()`. With only action assumptions, take any reachable bottom SCC of the totalized model and repeat a closed walk that takes all its edges. Every action enabled there is taken infinitely often. A terminal bottom SCC repeats its stutter.
+
 ## Replaying counterexamples
 
-Reconstruct the prefix to the accepting vertex v by following its parent links back to an initial vertex. Choose an outgoing edge of v within the same component and find a return path to v. A self-loop suffices by itself. Verify that the return is to **the same product vertex** before projecting the path onto model states.
+Reconstruct the prefix to the accepting vertex v by following its parent links back to an initial vertex. For an ordinary check without fairness assumptions, choose an outgoing edge of v within the same component and find a return path to v. A self-loop suffices in this case. Under fairness assumptions, construct a [closed walk through the required states and edges](#searching-the-product-under-fairness-assumptions). Verify that the return is to **the same product vertex** before projecting the path onto model states.
 
 - `Path` includes the initial state. It satisfies `states.len() == steps.len() + 1`, and each action takes the preceding state to the following state.
 - `Lasso` satisfies `0 ≤ loop_start < steps.len()`. Its final state equals `states[loop_start]`. Repeat the actions in `steps[loop_start..]`. When reading the infinite word, omit the final stored state used to show that the cycle closes, so it is not read twice.

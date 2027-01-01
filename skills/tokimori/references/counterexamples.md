@@ -1,6 +1,6 @@
 # Replay and triage a counterexample
 
-`check` returns `Ok(Verdict::Violated(lasso))` for a violating infinite execution. `lasso.path.states` includes the initial state and the destination of the final closing step. `lasso.path.steps[i]` connects `states[i]` to `states[i + 1]`. The repeated segment begins at `loop_start` and includes the closing action in `steps[loop_start..]`.
+`check` returns `Ok(Verdict::Violated(lasso))` for a violating infinite execution. With explicit fairness assumptions, `check_fair` returns `Ok(FairVerdict::Violated(lasso))` for a violating fair execution. `lasso.path.states` includes the initial state and the destination of the final closing step. `lasso.path.steps[i]` connects `states[i]` to `states[i + 1]`. The repeated segment begins at `loop_start` and includes the closing action in `steps[loop_start..]`.
 
 ## Replay checklist
 
@@ -10,6 +10,8 @@ Use `lasso.replay(&model)` for an infinite counterexample and `path.replay(&mode
 2. Check `states.len() == steps.len() + 1`. For each `Step::Action`, resolve the recorded action and outcome against the implementation's actual transition and verify the next state. For `Step::Stutter`, require an empty successor set and the same state before and after. Replay with pure transitions or a controlled fixture.
 3. Check `loop_start < steps.len()` and that the final state equals `states[loop_start]`. Include the last action in replay. For property evaluation, the last recorded state is the first state of the next cycle, so the sequence of distinct positions ends just before it. `X` from the final position reads the loop entry.
 4. Check the property on the replayed word. For a response violation, identify the trigger and show that its required response occurs neither in the remaining prefix nor on the cycle. Record the requirement ID, relevant labels, action sequence, and cycle entry. Any valid witness suffices unless a separate contract promises a particular one.
+
+5. For a fair witness, examine all cycle positions and steps, including the closing step. Weak fairness requires a disabled position or a matching step. Strong fairness requires all positions to disable the action or a matching step. Justice requires a matching state label on the cycle. Use the real successor list for enablement. Exclude the duplicated closing state when reading cycle positions.
 
 ## Assign the failure
 

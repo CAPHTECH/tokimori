@@ -20,7 +20,7 @@ For the checker, conformance tests read the initial state labels according to th
 
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
-Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
+Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
 
 In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
@@ -42,13 +42,13 @@ cargo test --workspace --no-run
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
 
-The default scope is `all`. With any scope, `--quick` skips complexity and coverage measurement. The harness emits JSON on stdout and also writes failure details to stderr. Save reports in an ignored directory such as `target/`.
+The default scope is `all`. With any scope, `--quick` skips complexity and coverage measurement. After it validates the command-line arguments, the harness emits JSON on stdout and writes failure details to stderr. Invalid arguments produce a usage diagnostic on stderr. Save reports in an ignored directory such as `target/`.
 
 **Read `scope` and `metrics_target` first.** With the library present, `all` runs the regular delivery checks and detailed library checks. It reports metrics for `crate` separately from the delivery results. In the design-only layout, with neither a root Cargo.toml nor src/, `all` reports `crate.status` as `not_implemented` and measures `example`. A root src/ without Cargo.toml is an error. Use `rust` when automation needs the library result specifically.
 
 ## CI and detailed local checks
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check).
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check) and a benchmark smoke check with one `linear-small` sample and no warmup. See the [benchmark runner and workloads](benchmarks.md) to reproduce the full measurements.
 
 To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 
@@ -85,9 +85,9 @@ The harness does not install tools. Cargo needs write access for build artifacts
 
 ### Delivery example
 
-The `all` and `example` scopes extract the DSL, example counterexample JSON, Rust transition function, and independent transition test from the [delivery example](delivery.md) and run them in a temporary directory. Missing or duplicate required code blocks fail the check. The independent Rust test compares all 4 states × 3 actions with the expected table reviewed against the specification.
+The `all` and `example` scopes extract the DSL, example counterexample JSON, Rust transition function, and independent transition test from the [delivery example](delivery.md) and run them in a temporary directory. Missing or duplicate required code blocks fail the check. The harness checks that the DSL has the reviewed `Idle` initial state and exactly the five reviewed transitions. The independent Rust test compares all 4 states × 3 actions with the expected table reviewed against the specification.
 
-With the Tokimori crate present, both scopes also build the four Rust code blocks together against the local crate and require all four documented tests to pass. The harness changes the retry transition in a temporary copy of the documented Rust code and obtains a counterexample from Tokimori. The public [trace exporter](xiryu.md#export-a-lasso) replays the counterexample and maps its states, actions, and cycle entry to the xiryu trace format. The harness invokes the xiryu CLI to verify both the documented trace and the exported counterexample against the original and retry specifications. These checks also run with `--quick`. A design-only checkout runs the independent transition test and the documented trace checks.
+With the Tokimori crate present, both scopes also build the four Rust code blocks together against the local crate and require all four documented tests to pass. The harness runs the documented response check on the normal implementation and on temporary copies with the retry fault or submission disabled. It compares their verdicts with `check_response`, verifies trigger reachability, and obtains a counterexample for the retry fault. Disabling submission must leave the response property holding with an unreachable trigger. The public [trace exporter](xiryu.md#export-a-lasso) replays the counterexample and maps its states, actions, and cycle entry to the xiryu trace format. The harness invokes the xiryu CLI to verify both the documented trace and the exported counterexample against the original and retry specifications. These checks also run with `--quick`. A design-only checkout runs the independent transition test and the documented trace checks.
 
 | xiryu input | Expected result | Exit code |
 |---|---|---:|
@@ -99,7 +99,7 @@ With the Tokimori crate present, both scopes also build the four Rust code block
 
 Each case passes only when both its result and exit code match. VACUOUS means the property was not evaluated and is expected only when the submit action is missing. The specification and action mapping are synchronized manually. When the crate is present, the report includes the four-test result under `delivery_integration.tests`, the translated trace under `delivery_integration.counterexample`, and its two xiryu results under `delivery_integration.trace_checks`.
 
-The top-level `requirements` array accounts for each original source declaration. Its entries identify the source file and its `sha256:` digest, the logical requirement and unique declaration IDs, and the line and original declaration. They record the test, trigger test, formula, and observations along with assumptions, termination, fairness, and exclusions. Read `formal` for the specification checks, `implementation` for the delivery and retry response verdicts and their separate trigger reachability, and `trace_checks` for the formal checks of the exported `counterexample`.
+With the crate present, the top-level `requirements` array accounts for each original source declaration. Its entries identify the source file and its `sha256:` digest, the logical requirement and unique declaration IDs, and the line and original declaration. They record the test, trigger test, formula, and observations along with assumptions, termination, fairness, and exclusions. Read `formal` and `implementation` for the three cases `delivery`, `retry`, and `missing`. The `implementation` entries record the response verdict and trigger reachability separately. Read `trace_checks` for the formal checks of the exported `counterexample`.
 
 ### Three-state graph cross-check
 
@@ -112,9 +112,9 @@ Enumerate all 343 directed graphs on `s0`, `s1`, and `s2` in which each state ha
 | `inevitable state == s2` | `F s2` | 63 satisfied, 280 violated |
 | `leads_to state == s1 -> state == s2` | `G(s1 -> F s2)` | 135 satisfied, of which 91 have an unreachable trigger and 44 have a reachable trigger, and 208 violated |
 
-Use xiryu's `ltl_complete` mode with `steps 6` and no extra assumptions or fairness rules. For inevitability, the independent calculation looks for a path from `s0` to a cycle, with both the prefix and the cycle avoiding `s2`. For a response violation, it looks for a path from a reachable `s1` to a cycle with no later `s2`. The path to `s1` may visit `s2` before the trigger. Compare individual results, including trigger reachability. Cross-check the response API against `check` and `find_state` and replay returned paths through the public Rust API. The totals are a cross-check.
+Use xiryu's `ltl_complete` mode with `steps 6` and no extra assumptions or fairness rules. For inevitability, the independent calculation looks for a path from `s0` to a cycle, with both the prefix and the cycle avoiding `s2`. For a response violation, it looks for a path from a reachable `s1` to a cycle with no later `s2`. The path to `s1` may visit `s2` before the trigger. Compare individual results, including trigger reachability. Compare the `check_response` verdict and trigger reachability with `check` and `find_state`. Replay the returned trigger path and counterexample through the public Rust API. Independently check that each `check_response` counterexample contains an `s1` with no `s2` at that position or later on the infinite path. The totals are a cross-check.
 
-Independently replay every Tokimori counterexample. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Export all 488 witnesses from the total graphs using the public adapter and compare the JSON with the independently constructed trace. Submit every witness to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
+Independently replay the Tokimori counterexamples returned by the two direct `check` calls. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Export all 488 witnesses from the total graphs using the public adapter and compare the JSON with the independently constructed trace. Submit every witness to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
 
 Separate controls cover both checks on graphs that differ only in their terminal behavior.
 
@@ -146,7 +146,7 @@ Detailed checks use `cargo metadata --no-deps` to find the target and run rust-c
 |---|---|
 | `tests.passed / ignored / filtered` | Test counts summed across runs. These are separate from the number of model states checked. |
 | `complexity.files / physical_lines / functions` | Source file count, total physical lines (PLOC), and the number of items the analyzer classifies as functions. |
-| `complexity.max.lines` | Length, location, and name of the longest function, including its start and end lines. |
+| `complexity.max.lines` | Line count, source path, start line, and name of the longest function. |
 | `complexity.max.cyclomatic` | Highest per-function cyclomatic complexity, which helps locate branching. |
 | `complexity.max.cognitive` | Highest per-function cognitive complexity, which helps locate conditions and nesting. |
 | `coverage.lines / functions / regions` | LLVM counts of covered and total items and their ratio. Numerators and denominators are summed across files. |
