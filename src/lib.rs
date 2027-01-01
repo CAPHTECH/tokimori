@@ -4,6 +4,9 @@ use std::hash::Hash;
 
 mod engine;
 
+#[cfg(feature = "xiryu")]
+pub mod xiryu;
+
 /// A finite-state model to check.
 ///
 /// Provide at least one initial state. The reachable states and each state's successors must be finite.

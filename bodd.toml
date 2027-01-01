@@ -6,13 +6,21 @@ spec_paths = [
   "Cargo.lock",
   "bodd.toml",
   "src/lib.rs",
+  "src/xiryu.rs",
   "tests/",
+  "tools/test_harness.py",
   "docs/checker.md",
   "docs/delivery.md",
   "docs/spec-to-test.md",
+  "docs/xiryu.md",
 ]
 
 [volatile]
 impl_paths = [
   "src/engine/",
+  "src/xiryu/",
 ]
+
+[commands]
+lint = "cargo clippy --workspace --all-features --all-targets --locked -- -D warnings"
+test = "cargo test --workspace --all-features --locked"

@@ -51,7 +51,7 @@ pub enum Phase {
     Done,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Submit,
     DeferOnce,

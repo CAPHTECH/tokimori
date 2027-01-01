@@ -1,4 +1,5 @@
 """Exercise the harness against disposable Rust sources. No project API is stubbed."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -84,6 +85,126 @@ class HarnessTests(unittest.TestCase):
         path = docs / "delivery.md"
         shutil.copyfile(harness.ROOT / "docs/delivery.md", path)
         return path
+
+    def delivery_source_version(self, path):
+        source = path.read_bytes().split(b"\n```dsl\n", 1)[1].split(b"```\n", 1)[0]
+        return "sha256:" + hashlib.sha256(source).hexdigest()
+
+    def test_delivery_requirement_provenance(self):
+        path = self.delivery_document(with_crate=True)
+        result = self.invoke("example", "--quick")
+        self.assertEqual(result["status"], "passed")
+        self.assertIn("requirements", result)
+        self.assertIsInstance(result["requirements"], list)
+        requirement, = result["requirements"]
+
+        expected = {
+            "source_file": "delivery.dsl",
+            "source_version": self.delivery_source_version(path),
+            "requirement_id": "REQ_DELIVERY_01",
+            "declaration_id": "REQ_DELIVERY_01",
+            "line": 13,
+            "declaration": "leads_to state == Pending -> state == Done",
+            "test_name": "req_delivery_01_complete",
+            "trigger_test": "req_delivery_01_trigger_reachable",
+            "rust_formula": "G(Pending -> F Done)",
+        }
+        for field, value in expected.items():
+            with self.subTest(field=field):
+                self.assertEqual(requirement[field], value)
+        for field in ("observations", "assumptions", "termination", "fairness", "exclusions"):
+            with self.subTest(field=field):
+                value = requirement[field]
+                self.assertTrue(value.strip() if isinstance(value, str) else value)
+
+        for model, status in (("delivery", "VERIFIED"), ("retry", "VIOLATION"), ("missing", "VACUOUS")):
+            with self.subTest(formal_model=model):
+                self.assertEqual(requirement["formal"][model], status)
+                self.assertEqual(result["xiryu"][model]["status"], status)
+        for model, verdict in (("delivery", "Holds"), ("retry", "Violated")):
+            with self.subTest(implementation_model=model):
+                implementation = requirement["implementation"][model]
+                self.assertEqual(implementation["verdict"], verdict)
+                self.assertIs(implementation["trigger_reachable"], True)
+
+        integration = result["delivery_integration"]
+        self.assertEqual(requirement["counterexample"], integration["counterexample"])
+        self.assertEqual(requirement["trace_checks"], integration["trace_checks"])
+        self.assertEqual(requirement["trace_checks"]["delivery"]["status"], "INVALID_TRACE")
+        self.assertEqual(requirement["trace_checks"]["delivery"]["invalid_step"], 3)
+        self.assertEqual(requirement["trace_checks"]["retry"]["status"], "PROPERTY_VIOLATED")
+
+    def test_delivery_source_version_tracks_extracted_bytes(self):
+        path = self.delivery_document(with_crate=True)
+        previous = self.delivery_source_version(path)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "leads_to state == Pending -> state == Done\n```",
+            "leads_to state == Pending -> state == Done\n\n```",
+        ))
+        current = self.delivery_source_version(path)
+        self.assertNotEqual(current, previous)
+        result = self.invoke("example", "--quick")
+        self.assertIn("requirements", result)
+        requirement, = result["requirements"]
+        self.assertEqual(requirement["source_version"], current)
+        self.assertEqual(requirement["line"], 13)
+
+    def test_delivery_requires_the_reviewed_annotation(self):
+        path = self.delivery_document(with_crate=True)
+        original = path.read_text()
+        for annotation in ("", "#: id: REQ_DELIVERY_02"):
+            with self.subTest(annotation=annotation):
+                # An ordinary comment mentioning the ID is not a declaration annotation.
+                path.write_text(harness.replace_once(
+                    original, "\n\n#: id: REQ_DELIVERY_01\n",
+                    f"\n# REQ_DELIVERY_01\n{annotation}\n",
+                ))
+                result = self.invoke("example", "--quick", code=1)
+                self.assertIn("REQ_DELIVERY_01", result["error"])
+
+    def test_delivery_rejects_a_changed_declaration(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "leads_to state == Pending -> state == Done",
+            "leads_to state == Retrying -> state == Done",
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("REQ_DELIVERY_01", result["error"])
+
+    def test_delivery_rejects_a_moved_declaration(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "\n#: id: REQ_DELIVERY_01\n",
+            "\n\n#: id: REQ_DELIVERY_01\n",
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("REQ_DELIVERY_01", result["error"])
+
+    def test_delivery_rejects_an_unmapped_declaration(self):
+        path = self.delivery_document(with_crate=True)
+        original = path.read_text()
+        reviewed = "leads_to state == Pending -> state == Done"
+        for declaration in (reviewed, "inevitable state == Done"):
+            with self.subTest(declaration=declaration):
+                path.write_text(harness.replace_once(
+                    original, reviewed,
+                    f"{reviewed}\n\n#: id: REQ_DELIVERY_02\n{declaration}",
+                ))
+                result = self.invoke("example", "--quick", code=1)
+                self.assertIn("REQ_DELIVERY_02", result["error"])
+
+    def test_delivery_requires_the_named_trigger_test(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "fn req_delivery_01_trigger_reachable()",
+            "fn renamed_trigger_reachable()",
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("req_delivery_01_trigger_reachable", result["error"])
 
     def test_documented_tokimori_test_must_compile(self):
         path = self.delivery_document(with_crate=True)

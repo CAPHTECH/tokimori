@@ -1,6 +1,6 @@
 [package]
 name = "tokimori"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Finite-state model checking for temporal properties in Rust tests"
 readme = "README.md"
@@ -10,6 +10,12 @@ repository = "https://github.com/CAPHTECH/tokimori"
 homepage = "https://caphtech.github.io/tokimori/"
 license = "MIT OR Apache-2.0"
 include = ["/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src/**", "/tests/**", "/examples/**"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+xiryu = []
 
 [workspace]
 resolver = "2"
