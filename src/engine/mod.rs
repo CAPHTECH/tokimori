@@ -5,6 +5,8 @@ use crate::{
     Resource, ResponseReport, SearchReport, SearchResult, SearchStats, Step, Verdict,
 };
 
+use self::automaton::Automaton;
+
 mod automaton;
 mod product;
 
@@ -17,15 +19,38 @@ pub(crate) fn check<M: Model>(
 }
 
 pub(crate) fn check_fair<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _fairness: &[Fairness<M::Atom, M::Action>],
-    _limits: Limits,
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    limits: Limits,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError>
 where
     M::Action: Eq,
 {
-    todo!("implement fairness-aware checking")
+    if fairness.is_empty() {
+        return check(model, property, limits).map(|verdict| match verdict {
+            Verdict::Holds => FairVerdict::Holds,
+            Verdict::Violated(witness) => FairVerdict::Violated(witness),
+        });
+    }
+
+    let search = |property: &Formula<M::Atom>| {
+        search_with_automaton(model, property, &limits, |states, automaton, stats| {
+            product::find_fair_violation(model, states, automaton, &limits, stats, fairness)
+        })
+        .result
+    };
+    if let Some(witness) = search(property)? {
+        return Ok(FairVerdict::Violated(witness));
+    }
+    if fairness
+        .iter()
+        .all(|assumption| !matches!(assumption, Fairness::Justice(_)))
+        || search(&Formula::falsity())?.is_some()
+    {
+        return Ok(FairVerdict::Holds);
+    }
+    Ok(FairVerdict::NoFairExecutions)
 }
 
 pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
@@ -235,13 +260,25 @@ pub(crate) fn check_with_stats<M: Model>(
     property: &Formula<M::Atom>,
     limits: Limits,
 ) -> SearchReport<Verdict<M::State, M::Action>> {
+    search_with_automaton(model, property, &limits, |states, automaton, stats| {
+        product::check_with_stats(model, states, automaton, &limits, stats)
+    })
+}
+
+fn search_with_automaton<M: Model, T>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    limits: &Limits,
+    search: impl FnOnce(
+        &mut ModelStates<M::State>,
+        &Automaton<&M::Atom>,
+        &mut SearchStats,
+    ) -> Result<T, CheckError>,
+) -> SearchReport<T> {
     search_with_model_states(model, limits.model_states, |states, stats| {
-        let automaton = automaton::Automaton::from_negated_with_stats(
-            property,
-            limits.automaton_states,
-            stats,
-        )?;
-        product::check_with_stats(model, states, &automaton, &limits, stats)
+        let automaton =
+            Automaton::from_negated_with_stats(property, limits.automaton_states, stats)?;
+        search(states, &automaton, stats)
     })
 }
 

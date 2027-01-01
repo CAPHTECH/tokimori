@@ -1,8 +1,12 @@
 use std::collections::{HashMap, VecDeque};
 
-use crate::{CheckError, Lasso, Limits, Model, Path, Resource, SearchStats, Step, Verdict};
+use crate::{
+    CheckError, Fairness, Lasso, Limits, Model, Path, Resource, SearchStats, Step, Verdict,
+};
 
 use super::{automaton::Automaton, ensure_room, ModelStates};
+
+mod fair;
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +36,18 @@ struct Product<A> {
     edge_count: usize,
 }
 
+struct Component<'a> {
+    root: usize,
+    members: &'a [usize],
+    assigned: &'a [Option<usize>],
+}
+
+impl Component<'_> {
+    fn contains(&self, vertex: usize) -> bool {
+        self.assigned[vertex] == Some(self.root)
+    }
+}
+
 #[cfg(test)]
 fn check<M: Model>(
     model: &M,
@@ -55,25 +71,57 @@ pub(super) fn check_with_stats<M: Model>(
     limits: &Limits,
     stats: &mut SearchStats,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    let mut product = Product {
-        vertices: Vec::new(),
-        ids: HashMap::new(),
-        edge_count: 0,
-    };
-    let built = product.build(model, states, automaton, limits, stats);
-    stats.product_states = product.vertices.len();
-    stats.product_edges = product.edge_count;
-    built?;
-
-    match product.accepting_component(automaton) {
-        Some((anchor, components)) => product
-            .witness(states, anchor, &components)
-            .map(Verdict::Violated),
+    let product = Product::build_with_stats(model, states, automaton, limits, stats)?;
+    match product.find_accepting_component(
+        automaton,
+        |_| true,
+        |anchor, component| {
+            Some(
+                product
+                    .cycle(anchor, &component)
+                    .and_then(|cycle| product.witness(states, anchor, cycle)),
+            )
+        },
+    ) {
+        Some(witness) => witness.map(Verdict::Violated),
         None => Ok(Verdict::Holds),
     }
 }
 
+pub(super) fn find_fair_violation<M: Model<Action = A>, A: Clone + Eq>(
+    model: &M,
+    states: &mut ModelStates<M::State>,
+    automaton: &Automaton<&M::Atom>,
+    limits: &Limits,
+    stats: &mut SearchStats,
+    fairness: &[Fairness<M::Atom, M::Action>],
+) -> Result<Option<Lasso<M::State, A>>, CheckError> {
+    let product = Product::build_with_stats(model, states, automaton, limits, stats)?;
+    product.fair_witness(model, states, automaton, fairness)
+}
+
 impl<A: Clone> Product<A> {
+    fn build_with_stats<M: Model<Action = A>>(
+        model: &M,
+        states: &mut ModelStates<M::State>,
+        automaton: &Automaton<&M::Atom>,
+        limits: &Limits,
+        stats: &mut SearchStats,
+    ) -> Result<Self, CheckError> {
+        let mut product = Self {
+            vertices: Vec::new(),
+            ids: HashMap::new(),
+            edge_count: 0,
+        };
+        let built = product.build(model, states, automaton, limits, stats);
+        stats.product_states = product.vertices.len();
+        stats.product_edges = product.edge_count;
+        built?;
+        // The vertex index is only needed while building the graph.
+        product.ids = HashMap::new();
+        Ok(product)
+    }
+
     fn build<M: Model<Action = A>>(
         &mut self,
         model: &M,
@@ -172,18 +220,21 @@ impl<A: Clone> Product<A> {
         Ok(())
     }
 
-    fn finish_order(&self) -> Vec<usize> {
+    fn finish_order(&self, active: &impl Fn(usize) -> bool) -> Vec<usize> {
         let mut order = Vec::new();
         let mut seen = vec![false; self.vertices.len()];
+        let mut stack = Vec::new();
         for root in 0..self.vertices.len() {
-            if std::mem::replace(&mut seen[root], true) {
+            if !active(root) || std::mem::replace(&mut seen[root], true) {
                 continue;
             }
-            let mut stack = vec![(root, 0)];
+            stack.push((root, 0));
             while let Some((vertex, edge)) = stack.last_mut() {
                 if let Some(outgoing) = self.vertices[*vertex].outgoing.get(*edge) {
                     *edge += 1;
-                    if !std::mem::replace(&mut seen[outgoing.target], true) {
+                    if active(outgoing.target)
+                        && !std::mem::replace(&mut seen[outgoing.target], true)
+                    {
                         stack.push((outgoing.target, 0));
                     }
                 } else {
@@ -195,41 +246,54 @@ impl<A: Clone> Product<A> {
         order
     }
 
-    fn accepting_component<P>(
+    fn find_accepting_component<P, T>(
         &self,
         automaton: &Automaton<P>,
-    ) -> Option<(usize, Vec<Option<usize>>)> {
+        active: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize, Component<'_>) -> Option<T>,
+    ) -> Option<T> {
         let mut components = vec![None; self.vertices.len()];
-        for root in self.finish_order().into_iter().rev() {
+        let mut stack = Vec::new();
+        let mut members = Vec::new();
+        for root in self.finish_order(&active).into_iter().rev() {
             if components[root].is_some() {
                 continue;
             }
-            let mut size = 0;
             let mut accepting = None;
-            let mut stack = vec![root];
+            members.clear();
+            stack.push(root);
             components[root] = Some(root);
             while let Some(id) = stack.pop() {
-                size += 1;
+                members.push(id);
                 let vertex = &self.vertices[id];
                 if automaton.states[vertex.automaton].accepting {
                     accepting = Some(id);
                 }
                 for &source in &vertex.incoming {
-                    if components[source].is_none() {
+                    if active(source) && components[source].is_none() {
                         components[source] = Some(root);
                         stack.push(source);
                     }
                 }
             }
-            if let Some(anchor) = accepting {
-                if size > 1
-                    || self.vertices[anchor]
-                        .outgoing
-                        .iter()
-                        .any(|edge| edge.target == anchor)
-                {
-                    return Some((anchor, components));
-                }
+            let Some(anchor) = accepting else {
+                continue;
+            };
+            if members.len() == 1
+                && self.vertices[anchor]
+                    .outgoing
+                    .iter()
+                    .all(|edge| edge.target != anchor)
+            {
+                continue;
+            }
+            let component = Component {
+                root,
+                members: &members,
+                assigned: &components,
+            };
+            if let Some(result) = visit(anchor, component) {
+                return Some(result);
             }
         }
         None
@@ -239,12 +303,12 @@ impl<A: Clone> Product<A> {
         &self,
         states: &ModelStates<S>,
         anchor: usize,
-        components: &[Option<usize>],
+        cycle: Vec<Backlink>,
     ) -> Result<Lasso<S, A>, CheckError> {
         let (root, mut edges) = backtrack(anchor, |id| self.vertices[id].parent);
         let loop_start = edges.len();
         // Join the prefix and cycle at the same product vertex before projecting to model states.
-        edges.extend(self.cycle(anchor, components)?);
+        edges.extend(cycle);
 
         let mut current = root;
         let mut path = Path {
@@ -270,38 +334,42 @@ impl<A: Clone> Product<A> {
         Ok(Lasso { path, loop_start })
     }
 
-    fn cycle(
-        &self,
-        anchor: usize,
-        components: &[Option<usize>],
-    ) -> Result<Vec<Backlink>, CheckError> {
-        let component = components[anchor];
+    fn cycle(&self, anchor: usize, component: &Component<'_>) -> Result<Vec<Backlink>, CheckError> {
         let (edge, first) = self.vertices[anchor]
             .outgoing
             .iter()
             .enumerate()
-            .find(|(_, edge)| components[edge.target] == component)
+            .find(|(_, edge)| component.contains(edge.target))
             .ok_or(CheckError::InvalidWitness)?;
-        let first_link = Backlink {
+        let mut cycle = vec![Backlink {
             source: anchor,
             edge,
-        };
-        if first.target == anchor {
-            return Ok(vec![first_link]);
+        }];
+        cycle.extend(self.route(first.target, anchor, component)?);
+        Ok(cycle)
+    }
+
+    fn route(
+        &self,
+        start: usize,
+        end: usize,
+        component: &Component<'_>,
+    ) -> Result<Vec<Backlink>, CheckError> {
+        if start == end {
+            return Ok(Vec::new());
         }
         let mut parents = vec![None; self.vertices.len()];
-        parents[first.target] = Some(first_link);
-        let mut queue = VecDeque::from([first.target]);
+        let mut queue = VecDeque::from([start]);
         while let Some(source) = queue.pop_front() {
             for (edge, outgoing) in self.vertices[source].outgoing.iter().enumerate() {
                 let target = outgoing.target;
                 let link = Backlink { source, edge };
-                if target == anchor {
-                    let (_, mut cycle) = backtrack(source, |id| parents[id]);
-                    cycle.push(link);
-                    return Ok(cycle);
+                if target == end {
+                    let (_, mut route) = backtrack(source, |id| parents[id]);
+                    route.push(link);
+                    return Ok(route);
                 }
-                if components[target] == component && parents[target].is_none() {
+                if target != start && component.contains(target) && parents[target].is_none() {
                     parents[target] = Some(link);
                     queue.push_back(target);
                 }
