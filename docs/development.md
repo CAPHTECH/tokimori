@@ -20,6 +20,8 @@ For the checker, conformance tests read the initial state labels according to th
 
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
+Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs).
+
 In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
 ```sh
@@ -35,6 +37,7 @@ cargo test --workspace --no-run
 | Check the delivery example and Rust library | `python3 tools/harness.py` |
 | Check only the Rust library | `python3 tools/harness.py rust` |
 | Check only the delivery example | `python3 tools/harness.py example` |
+| Cross-check all total three-state graphs | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
 
@@ -44,7 +47,7 @@ The default scope is `all`. With any scope, `--quick` skips complexity and cover
 
 ## CI and detailed local checks
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, Clippy, tests and doctests, both runnable examples, rustdoc, and the Cargo package build. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement.
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, Clippy, tests and doctests, all three runnable examples, rustdoc, and the Cargo package build. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check).
 
 To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 
@@ -94,6 +97,31 @@ With the Tokimori crate present, both scopes also build the four Rust code block
 | Same trace against the retry variant | PROPERTY_VIOLATED | 1 |
 
 Each case passes only when both its result and exit code match. VACUOUS means the property was not evaluated and is expected only when the submit action is missing. The specification and action mapping are synchronized manually. When the crate is present, the report includes the four-test result under `delivery_integration.tests`, the translated trace under `delivery_integration.counterexample`, and its two xiryu results under `delivery_integration.trace_checks`.
+
+### Three-state graph cross-check
+
+Run `python3 tools/check_state_machine.py` with Cargo and xiryu 0.15.0. CI runs it separately from the regular harness. Generated specifications, tool output, and the temporary Cargo consumer stay outside the repository.
+
+Enumerate all 343 directed graphs on `s0`, `s1`, and `s2` in which each state has a nonempty successor set. The initial state is `s0`, and each named action `tXY` moves from `sX` to `sY`. On each graph, compare an independent reachability and cycle calculation, Tokimori, and xiryu's `state_machine` JSON verdicts for both properties.
+
+| Declaration | Rust property | Expected totals |
+|---|---|---|
+| `inevitable state == s2` | `F s2` | 63 satisfied, 280 violated |
+| `leads_to state == s1 -> state == s2` | `G(s1 -> F s2)` | 135 satisfied, of which 91 have an unreachable trigger and 44 have a reachable trigger, and 208 violated |
+
+Use xiryu's `ltl_complete` mode with `steps 6` and no extra assumptions or fairness rules. For inevitability, the independent calculation looks for a path from `s0` to a cycle, with both the prefix and the cycle avoiding `s2`. For a response violation, it looks for a path from a reachable `s1` to a cycle with no later `s2`. The path to `s1` may visit `s2` before the trigger. Compare individual results, including trigger reachability. Cross-check the response API against `check` and `find_state` and replay returned paths through the public Rust API. The totals are a cross-check.
+
+Independently replay every Tokimori counterexample. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Submit all 488 witnesses from the total graphs to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
+
+Separate controls cover both checks on graphs that differ only in their terminal behavior.
+
+| Graph | Tokimori | xiryu |
+|---|---|---|
+| `s0` branches to terminal `s1` or to `s2` with a self-loop | Violated | VERIFIED |
+| The same branching graph with an explicit self-loop at `s1` | Violated | VIOLATION |
+| Only `s0 -> s1`, with `s1` terminal and `s2` unreachable | Violated | VACUOUS |
+
+Tokimori repeats the terminal state, while xiryu considers infinite runs with explicit transitions. Replay terminal witnesses against the Tokimori model. Submit the two explicit-loop witnesses to xiryu as additional controls, separate from the 488 exhaustive witnesses.
 
 ### Rust
 
