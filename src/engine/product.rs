@@ -1,10 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 
 use crate::{
-    CheckError, Fairness, Lasso, Limits, Model, Path, Resource, SearchStats, Step, Verdict,
+    CheckError, CheckOptions, Fairness, Lasso, Limits, Model, Path, Resource, SearchStats, Step,
+    TerminalSemantics,
 };
 
-use super::{automaton::Automaton, ensure_room, ModelStates};
+use super::{automaton::Automaton, ensure_room, ModelStates, Violation};
+
+#[cfg(test)]
+use crate::Verdict;
 
 mod fair;
 
@@ -55,48 +59,55 @@ fn check<M: Model>(
     automaton: &Automaton<&M::Atom>,
     limits: &Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    check_with_stats(
+    let options = CheckOptions {
+        terminal: TerminalSemantics::Stutter,
+        limits: limits.clone(),
+    };
+    find_violation(
         model,
         states,
         automaton,
-        limits,
+        &options,
         &mut SearchStats::default(),
     )
+    .map(|witness| witness.map_or(Verdict::Holds, Verdict::Violated))
 }
 
-pub(super) fn check_with_stats<M: Model>(
+pub(super) fn find_violation<M: Model>(
     model: &M,
     states: &mut ModelStates<M::State>,
     automaton: &Automaton<&M::Atom>,
-    limits: &Limits,
+    options: &CheckOptions,
     stats: &mut SearchStats,
-) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    let product = Product::build_with_stats(model, states, automaton, limits, stats)?;
-    match product.find_accepting_component(
-        automaton,
-        |_| true,
-        |anchor, component| {
-            Some(
-                product
-                    .cycle(anchor, &component)
-                    .and_then(|cycle| product.witness(states, anchor, cycle)),
-            )
-        },
-    ) {
-        Some(witness) => witness.map(Verdict::Violated),
-        None => Ok(Verdict::Holds),
-    }
+) -> Result<Violation<M>, CheckError> {
+    let product = Product::build_with_stats(model, states, automaton, options, stats)?;
+    product
+        .find_accepting_component(
+            automaton,
+            |_| true,
+            |anchor, component| {
+                Some(
+                    product
+                        .cycle(anchor, &component)
+                        .and_then(|cycle| product.witness(states, anchor, cycle)),
+                )
+            },
+        )
+        .transpose()
 }
 
-pub(super) fn find_fair_violation<M: Model<Action = A>, A: Clone + Eq>(
+pub(super) fn find_fair_violation<M: Model>(
     model: &M,
     states: &mut ModelStates<M::State>,
     automaton: &Automaton<&M::Atom>,
-    limits: &Limits,
+    options: &CheckOptions,
     stats: &mut SearchStats,
     fairness: &[Fairness<M::Atom, M::Action>],
-) -> Result<Option<Lasso<M::State, A>>, CheckError> {
-    let product = Product::build_with_stats(model, states, automaton, limits, stats)?;
+) -> Result<Violation<M>, CheckError>
+where
+    M::Action: Eq,
+{
+    let product = Product::build_with_stats(model, states, automaton, options, stats)?;
     product.fair_witness(model, states, automaton, fairness)
 }
 
@@ -105,7 +116,7 @@ impl<A: Clone> Product<A> {
         model: &M,
         states: &mut ModelStates<M::State>,
         automaton: &Automaton<&M::Atom>,
-        limits: &Limits,
+        options: &CheckOptions,
         stats: &mut SearchStats,
     ) -> Result<Self, CheckError> {
         let mut product = Self {
@@ -113,7 +124,7 @@ impl<A: Clone> Product<A> {
             ids: HashMap::new(),
             edge_count: 0,
         };
-        let built = product.build(model, states, automaton, limits, stats);
+        let built = product.build(model, states, automaton, options, stats);
         stats.product_states = product.vertices.len();
         stats.product_edges = product.edge_count;
         built?;
@@ -127,9 +138,10 @@ impl<A: Clone> Product<A> {
         model: &M,
         states: &mut ModelStates<M::State>,
         automaton: &Automaton<&M::Atom>,
-        limits: &Limits,
+        options: &CheckOptions,
         stats: &mut SearchStats,
     ) -> Result<(), CheckError> {
+        let limits = &options.limits;
         for initial in 0..states.values.len() {
             for &automaton_state in &automaton.initial {
                 self.register(initial, automaton_state, None, limits)?;
@@ -150,7 +162,7 @@ impl<A: Clone> Product<A> {
             {
                 let successors = model.successors(state);
                 stats.model_transitions += successors.len();
-                if successors.is_empty() {
+                if successors.is_empty() && options.terminal == TerminalSemantics::Stutter {
                     self.connect(source, model_id, &node.successors, Step::Stutter, limits)?;
                 }
                 for (action, target) in successors {

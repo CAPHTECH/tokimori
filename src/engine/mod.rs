@@ -1,15 +1,17 @@
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    atom, CheckError, CheckOptions, FairResponseReport, FairVerdict, Fairness, Formula, Lasso,
-    Limits, Model, Path, ReplayError, Resource, ResponseReport, SearchReport, SearchResult,
-    SearchStats, Step, Verdict,
+    atom, CheckError, CheckOptions, FairResponseReport, FairTrigger, FairVerdict, Fairness,
+    Formula, Lasso, Limits, Model, Path, ReplayError, Resource, ResponseReport, SearchReport,
+    SearchResult, SearchStats, Step, TerminalSemantics, Verdict,
 };
 
 use self::automaton::Automaton;
 
 mod automaton;
 mod product;
+
+type Violation<M> = Option<Lasso<<M as Model>::State, <M as Model>::Action>>;
 
 pub(crate) fn check<M: Model>(
     model: &M,
@@ -20,11 +22,15 @@ pub(crate) fn check<M: Model>(
 }
 
 pub(crate) fn check_with_options<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _options: CheckOptions,
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
-    todo!("implement temporal checking with options")
+    check_executions::<M>(
+        property,
+        options.terminal == TerminalSemantics::InfinitePathsOnly,
+        |property| find_violation(model, property, &options).result,
+    )
 }
 
 pub(crate) fn check_fair<M: Model>(
@@ -36,42 +42,47 @@ pub(crate) fn check_fair<M: Model>(
 where
     M::Action: Eq,
 {
-    if fairness.is_empty() {
-        return check(model, property, limits).map(|verdict| match verdict {
-            Verdict::Holds => FairVerdict::Holds,
-            Verdict::Violated(witness) => FairVerdict::Violated(witness),
-        });
-    }
-
-    let search = |property: &Formula<M::Atom>| {
-        search_with_automaton(model, property, &limits, |states, automaton, stats| {
-            product::find_fair_violation(model, states, automaton, &limits, stats, fairness)
-        })
-        .result
-    };
-    if let Some(witness) = search(property)? {
-        return Ok(FairVerdict::Violated(witness));
-    }
-    if fairness
-        .iter()
-        .all(|assumption| !matches!(assumption, Fairness::Justice(_)))
-        || search(&Formula::falsity())?.is_some()
-    {
-        return Ok(FairVerdict::Holds);
-    }
-    Ok(FairVerdict::NoFairExecutions)
+    check_fair_with_options(
+        model,
+        property,
+        fairness,
+        CheckOptions {
+            terminal: TerminalSemantics::Stutter,
+            limits,
+        },
+    )
 }
 
 pub(crate) fn check_fair_with_options<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _fairness: &[Fairness<M::Atom, M::Action>],
-    _options: CheckOptions,
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError>
 where
     M::Action: Eq,
 {
-    todo!("implement fair temporal checking with options")
+    let check_existence = options.terminal == TerminalSemantics::InfinitePathsOnly
+        || fairness
+            .iter()
+            .any(|assumption| matches!(assumption, Fairness::Justice(_)));
+    check_executions::<M>(property, check_existence, |property| {
+        find_fair_violation(model, property, fairness, &options)
+    })
+}
+
+fn check_executions<M: Model>(
+    property: &Formula<M::Atom>,
+    check_existence: bool,
+    search: impl Fn(&Formula<M::Atom>) -> Result<Violation<M>, CheckError>,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    if let Some(witness) = search(property)? {
+        return Ok(FairVerdict::Violated(witness));
+    }
+    if check_existence && search(&Formula::falsity())?.is_none() {
+        return Ok(FairVerdict::NoFairExecutions);
+    }
+    Ok(FairVerdict::Holds)
 }
 
 pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
@@ -212,16 +223,35 @@ pub(crate) fn check_response<M: Model>(
 }
 
 pub(crate) fn check_response_fair_with_options<M: Model>(
-    _model: &M,
-    _trigger: M::Atom,
-    _response: M::Atom,
-    _fairness: &[Fairness<M::Atom, M::Action>],
-    _options: CheckOptions,
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: CheckOptions,
 ) -> Result<FairResponseReport<M::State, M::Action>, CheckError>
 where
     M::Action: Eq,
 {
-    todo!("implement fair response checking with options")
+    let property = atom(trigger.clone())
+        .implies(atom(response).eventually())
+        .globally();
+    let verdict = check_fair_with_options(model, &property, fairness, options.clone())?;
+    let trigger = if let FairVerdict::Violated(witness) = &verdict {
+        FairTrigger::ReachableOnFairExecution(witness.clone())
+    } else if let Some(path) = find_state(model, trigger.clone(), options.limits.clone())? {
+        let witness = if matches!(verdict, FairVerdict::Holds) {
+            find_fair_violation(model, &atom(trigger).not().globally(), fairness, &options)?
+        } else {
+            None
+        };
+        witness.map_or(
+            FairTrigger::ReachableWithoutFairContinuation(path),
+            FairTrigger::ReachableOnFairExecution,
+        )
+    } else {
+        FairTrigger::Unreachable
+    };
+    Ok(FairResponseReport { verdict, trigger })
 }
 
 pub(crate) fn find_terminal<M: Model>(
@@ -294,9 +324,53 @@ pub(crate) fn check_with_stats<M: Model>(
     property: &Formula<M::Atom>,
     limits: Limits,
 ) -> SearchReport<Verdict<M::State, M::Action>> {
-    search_with_automaton(model, property, &limits, |states, automaton, stats| {
-        product::check_with_stats(model, states, automaton, &limits, stats)
-    })
+    let options = CheckOptions {
+        terminal: TerminalSemantics::Stutter,
+        limits,
+    };
+    let SearchReport { result, stats } = find_violation(model, property, &options);
+    SearchReport {
+        result: result.map(|witness| witness.map_or(Verdict::Holds, Verdict::Violated)),
+        stats,
+    }
+}
+
+fn find_violation<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: &CheckOptions,
+) -> SearchReport<Violation<M>> {
+    search_with_automaton(
+        model,
+        property,
+        &options.limits,
+        |states, automaton, stats| {
+            product::find_violation(model, states, automaton, options, stats)
+        },
+    )
+}
+
+fn find_fair_violation<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: &CheckOptions,
+) -> Result<Violation<M>, CheckError>
+where
+    M::Action: Eq,
+{
+    if fairness.is_empty() {
+        return find_violation(model, property, options).result;
+    }
+    search_with_automaton(
+        model,
+        property,
+        &options.limits,
+        |states, automaton, stats| {
+            product::find_fair_violation(model, states, automaton, options, stats, fairness)
+        },
+    )
+    .result
 }
 
 fn search_with_automaton<M: Model, T>(
