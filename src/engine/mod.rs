@@ -1,8 +1,9 @@
 use std::{collections::HashMap, hash::Hash};
 
 use crate::{
-    atom, CheckError, FairVerdict, Fairness, Formula, Lasso, Limits, Model, Path, ReplayError,
-    Resource, ResponseReport, SearchReport, SearchResult, SearchStats, Step, Verdict,
+    atom, CheckError, CheckOptions, FairResponseReport, FairVerdict, Fairness, Formula, Lasso,
+    Limits, Model, Path, ReplayError, Resource, ResponseReport, SearchReport, SearchResult,
+    SearchStats, Step, Verdict,
 };
 
 use self::automaton::Automaton;
@@ -16,6 +17,14 @@ pub(crate) fn check<M: Model>(
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
     check_with_stats(model, property, limits).result
+}
+
+pub(crate) fn check_with_options<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+    _options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    todo!("implement temporal checking with options")
 }
 
 pub(crate) fn check_fair<M: Model>(
@@ -51,6 +60,18 @@ where
         return Ok(FairVerdict::Holds);
     }
     Ok(FairVerdict::NoFairExecutions)
+}
+
+pub(crate) fn check_fair_with_options<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+    _fairness: &[Fairness<M::Atom, M::Action>],
+    _options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    todo!("implement fair temporal checking with options")
 }
 
 pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
@@ -188,6 +209,19 @@ pub(crate) fn check_response<M: Model>(
         verdict,
         trigger_path,
     })
+}
+
+pub(crate) fn check_response_fair_with_options<M: Model>(
+    _model: &M,
+    _trigger: M::Atom,
+    _response: M::Atom,
+    _fairness: &[Fairness<M::Atom, M::Action>],
+    _options: CheckOptions,
+) -> Result<FairResponseReport<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    todo!("implement fair response checking with options")
 }
 
 pub(crate) fn find_terminal<M: Model>(

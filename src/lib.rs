@@ -130,6 +130,25 @@ pub struct Limits {
     pub product_edges: Option<usize>,
 }
 
+/// How terminal model states contribute to an infinite execution.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TerminalSemantics {
+    /// Repeat the terminal state's labels with a synthetic [`Step::Stutter`].
+    #[default]
+    Stutter,
+    /// Consider only infinite executions made of real model transitions.
+    InfinitePathsOnly,
+}
+
+/// Options for a temporal check. Defaults to terminal stuttering and unlimited search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckOptions {
+    /// The terminal policy for every temporal search in this check.
+    pub terminal: TerminalSemantics,
+    /// A fresh set of limits for each search. Model-only searches use only the model state limit.
+    pub limits: Limits,
+}
+
 /// A linear temporal logic formula over propositions of type `P`. Composition consumes its operands.
 #[derive(Debug, Clone)]
 pub struct Formula<P> {
@@ -267,6 +286,19 @@ pub fn check_with_limits<M: Model>(
     engine::check(model, property, limits)
 }
 
+/// Checks all infinite executions under the selected terminal policy, with no fairness assumptions.
+///
+/// Reads the initial state at time zero. Returns [`FairVerdict::NoFairExecutions`] when there are
+/// no infinite executions under this policy, including when every path ends under
+/// [`TerminalSemantics::InfinitePathsOnly`]. A search error leaves the check inconclusive.
+pub fn check_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    engine::check_with_options(model, property, options)
+}
+
 /// Checks a property over infinite executions that satisfy every supplied fairness assumption.
 ///
 /// The search is unlimited. A real outgoing action enables an equal action, regardless of
@@ -298,6 +330,26 @@ where
     M::Action: Eq,
 {
     engine::check_fair(model, property, fairness, limits)
+}
+
+/// Checks a property on infinite executions that satisfy every supplied fairness assumption
+/// under the selected terminal policy.
+///
+/// An empty assumption list gives the result of [`check_with_options`], including its witness
+/// and errors. The search looks for a violation first. If none is found and the terminal policy
+/// excludes finite dead ends or justice is required, a second search decides if any eligible
+/// execution exists using the same limits with a fresh budget. An error from either search is
+/// returned unchanged.
+pub fn check_fair_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    engine::check_fair_with_options(model, property, fairness, options)
 }
 
 type SearchResult<M> = Result<Option<Path<<M as Model>::State, <M as Model>::Action>>, CheckError>;
@@ -350,6 +402,87 @@ pub fn check_response_with_limits<M: Model>(
     limits: Limits,
 ) -> Result<ResponseReport<M::State, M::Action>, CheckError> {
     engine::check_response(model, trigger, response, limits)
+}
+
+/// A response-property verdict and trigger evidence under the selected assumptions and options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FairResponseReport<S, A> {
+    /// The verdict for `G(trigger -> F response)` over the eligible infinite executions.
+    pub verdict: FairVerdict<S, A>,
+    /// Whether a trigger is reachable in the model and occurs on an eligible execution.
+    pub trigger: FairTrigger<S, A>,
+}
+
+/// Trigger reachability in the model and on fair infinite executions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FairTrigger<S, A> {
+    /// No state reachable from any initial state has the trigger label.
+    Unreachable,
+    /// A shortest model path to a trigger. No fair infinite execution visits any trigger.
+    ReachableWithoutFairContinuation(Path<S, A>),
+    /// A fair infinite execution that visits a trigger in its prefix or its cycle.
+    ReachableOnFairExecution(Lasso<S, A>),
+}
+
+/// Checks `G(trigger -> F response)` under the supplied assumptions and reports trigger evidence.
+///
+/// A response can hold at the same position as the trigger, including time zero. The search is
+/// unlimited and uses terminal stuttering.
+pub fn check_response_fair<M: Model>(
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    fairness: &[Fairness<M::Atom, M::Action>],
+) -> Result<FairResponseReport<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    check_response_fair_with_options(model, trigger, response, fairness, CheckOptions::default())
+}
+
+/// Runs [`check_response_fair`] with terminal stuttering and the supplied limits.
+pub fn check_response_fair_with_limits<M: Model>(
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    limits: Limits,
+) -> Result<FairResponseReport<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    check_response_fair_with_options(
+        model,
+        trigger,
+        response,
+        fairness,
+        CheckOptions {
+            terminal: TerminalSemantics::Stutter,
+            limits,
+        },
+    )
+}
+
+/// Runs a fair response check under the selected terminal policy and search limits.
+///
+/// The temporal verdict is decided first. A violation also witnesses a trigger on a fair
+/// execution. Otherwise, a model-only search for a shortest trigger path includes every initial
+/// state and terminal state. When a trigger and a fair execution both exist, a separate temporal
+/// search decides whether a fair execution visits a trigger.
+///
+/// Each search begins with the same limits and a fresh budget. The model-only search applies only
+/// the model state limit. An error from any search prevents the report from being returned.
+pub fn check_response_fair_with_options<M: Model>(
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: CheckOptions,
+) -> Result<FairResponseReport<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq,
+{
+    engine::check_response_fair_with_options(model, trigger, response, fairness, options)
 }
 
 /// Finds a shortest path to an unexpected terminal state by breadth-first search of the model.

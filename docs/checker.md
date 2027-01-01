@@ -45,6 +45,11 @@ pub struct Limits {
     pub product_states: Option<usize>,
     pub product_edges: Option<usize>,
 }
+pub enum TerminalSemantics { Stutter, InfinitePathsOnly }
+pub struct CheckOptions {
+    pub terminal: TerminalSemantics,
+    pub limits: Limits,
+}
 ```
 
 ```rust
@@ -56,6 +61,11 @@ pub fn check_with_limits<M: Model>(
     property: &Formula<M::Atom>,
     limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError>;
+pub fn check_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>;
 pub fn check_fair<M: Model>(
     model: &M,
     property: &Formula<M::Atom>,
@@ -68,6 +78,14 @@ pub fn check_fair_with_limits<M: Model>(
     property: &Formula<M::Atom>,
     fairness: &[Fairness<M::Atom, M::Action>],
     limits: Limits,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>
+where
+    M::Action: Eq;
+pub fn check_fair_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    fairness: &[Fairness<M::Atom, M::Action>],
+    options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError>
 where
     M::Action: Eq;
@@ -84,6 +102,12 @@ pub fn find_state_with_limits<M: Model>(
 - `find_state` performs a breadth-first search of the model itself, including its initial states. It returns `Some(path)` when it reaches a matching state or `None` when it exhausts the search without a match. A model can express any state predicate as a proposition. The product with a negated formula cannot establish trigger reachability in general.
 - `check` tests whether a property holds on all infinite paths. A positive test passes only on `Ok(Holds)`. `Ok(Violated(_))` carries replayable evidence, and `Err` indicates an inconclusive check. Diagnostic types implement `Debug` conditionally. Show the diagnostic together with the requirement ID, property name, and original formula when a test fails.
 - By default, the functions perform exhaustive searches of finite models without limits. `check_with_limits` and `find_state_with_limits` take `Limits` by value as their last argument. `Limits::default()` sets all fields to `None`, which places no fixed upper bound on the corresponding resource. The functions return an error before registering a new element that would exceed a limit. An edge to a visited state leaves the state count unchanged. Reachability searches apply only the model state limit.
+
+### Terminal policy
+
+`CheckOptions::default()` uses `TerminalSemantics::Stutter` and unlimited search. The default policy repeats the labels of a state with no real successors indefinitely. This is also the policy of all temporal APIs that take no options. `TerminalSemantics::InfinitePathsOnly` leaves terminal states with zero outgoing edges. Only executions that can take real transitions forever are considered. A real self-loop still counts as a transition, and the first state of an eligible execution is still read at time zero. Both policies use every model initial state. An empty initial set produces `CheckError::EmptyInitial`.
+
+Use `check_with_options` for an ordinary check and `check_fair_with_options` for an explicit fairness list. Both return `FairVerdict`. With no assumptions, the fair function gives the same verdict, witness and errors as the ordinary function with the same inputs. The ordinary function accepts actions that implement `Clone` alone. If every execution ends in a finite dead end, `InfinitePathsOnly` yields `NoFairExecutions` even without fairness assumptions. `Holds` requires at least one eligible execution. Reachability and terminal searches use the underlying model, so they still report raw paths to terminal states.
 
 ### Fairness-aware checks
 
@@ -104,7 +128,7 @@ The finite prefix contributes to the property starting at time zero. Only the re
 - `NoFairExecutions` means no infinite execution from any initial state satisfies the assumptions. Justice can cause this result, for example when its only matching states are unreachable or the required labels occur on separate branches that can never meet again. In a finite model with at least one initial state and terminal stuttering, action assumptions alone always admit a fair execution.
 - `Err` means the check could not decide.
 
-The checker searches for a fair violation first. If that search completes without a violation and the assumptions include justice, it runs a separate search with `Formula::falsity()` to decide whether some fair execution exists. Each search starts with the same configured limits and its own budget. Exhaustion in either search propagates `CheckError::LimitExceeded`.
+The checker searches for a fair violation first. If that search completes without a violation and the assumptions include justice or the terminal policy is `InfinitePathsOnly`, it runs a separate search with `Formula::falsity()` to decide whether some fair execution exists. Each search starts with the same configured limits and its own budget. Exhaustion in either search propagates `CheckError::LimitExceeded`.
 
 ### Search and replay diagnostics
 
@@ -124,6 +148,20 @@ let report = tokimori::check_response(&model, pending, completed)?;
 assert!(matches!(report.verdict, tokimori::Verdict::Holds));
 assert!(report.trigger_path.is_some());
 ```
+
+### Fair response diagnostics
+
+`check_response_fair(&model, trigger, response, &assumptions)` checks `G(trigger → F response)` on the fair executions and returns a `FairResponseReport`. As in the ordinary response check, a response may occur at the trigger position, including time zero. The bounded `check_response_fair_with_limits` form uses terminal stuttering. `check_response_fair_with_options` accepts a terminal policy and limits through `CheckOptions`. All three take a fairness list and require `Eq` on action values.
+
+Read `report.verdict` as the temporal outcome on the eligible executions. Read `report.trigger` for the evidence that a trigger can occur.
+
+| `FairTrigger` variant | Evidence |
+|---|---|
+| `Unreachable` | No state reachable in the underlying model, including its initial states, satisfies the trigger. |
+| `ReachableWithoutFairContinuation(path)` | A shortest model path to a trigger exists. No eligible infinite execution visits a trigger. The model path may lead to a finite dead end or to a branch excluded by the assumptions. |
+| `ReachableOnFairExecution(lasso)` | A replayable eligible execution visits a trigger. The visit can occur in the finite prefix or on the repeating cycle. |
+
+The checker decides the response verdict first. A response counterexample itself serves as the fair trigger lasso. Otherwise, model-only breadth-first search finds a shortest trigger path. If a trigger and a fair execution both exist, the checker searches for a fair violation of `G ¬trigger` to decide whether a trigger occurs on an eligible execution. Each search has a fresh budget based on the supplied limits. The model-only search uses only `model_states`. An error from any search is returned in place of a report.
 
 ### Search statistics
 
@@ -151,7 +189,7 @@ For example, checking `Formula::falsity()` on a model with one initial terminal 
 
 ## Semantics
 
-Let the model be `M = (S, I, →, L)`. Add `s —Stutter→ s` only when model state s has no successors. Waiting is unavailable at nonterminal states unless the model permits it. Time 0 is the initial state. The property holds if φ is true on every infinite path from every initial state. There is no implicit fairness.
+Let the model be `M = (S, I, →, L)`. Under the default terminal policy, add `s —Stutter→ s` only when model state s has no successors. `InfinitePathsOnly` uses the real transitions of M directly. Waiting is unavailable at nonterminal states unless the model permits it. Time 0 is the initial state. The property holds if φ is true on every eligible infinite path from every initial state and the eligible set is nonempty. There is no implicit fairness.
 
 | Notation | Truth condition at time i |
 |---|---|
@@ -165,7 +203,7 @@ On `{p} → ∅ → {p}^ω` at time 0, p and X X p are true, and X p is false. A
 
 ### Conditions for comparison with xiryu
 
-xiryu's `state_machine` has no implicit waiting. A comparison of infinite paths requires an agreed specification counterpart for terminal stuttering. For example, consider a model with `s0 → s1` reaching a terminal state and `s0 → s2` reaching a self-loop. Tokimori violates `F s2` via synthetic stuttering at `s1`, while xiryu can verify it because its LTL check excludes the finite dead end. A separate control specification with an explicit loop at `s1` makes the violating branch infinite for xiryu as well. On the Rust side, check that termination is allowed only in that state. The delivery example compares every state and input combination. For termination checks on a general finite model, enumerate the reachable states of the model itself from its initial states. A product graph drops paths that stop matching the negated formula, which makes it unsuitable for this termination check. [Delivery example](delivery.md)
+xiryu's `state_machine` has no implicit waiting. Use `InfinitePathsOnly` when comparing infinite paths with the same real transitions. If using default stuttering, agree on a specification counterpart for each synthetic terminal loop. For example, consider a model with `s0 → s1` reaching a terminal state and `s0 → s2` reaching a self-loop. Under default stuttering, Tokimori violates `F s2` on the branch to `s1`. With `InfinitePathsOnly`, Tokimori reports `Holds`, corresponding to xiryu's `VERIFIED`. A real self-loop at `s1` makes the violating branch infinite for both. If only the terminal branch exists, `NoFairExecutions` corresponds to xiryu's `VACUOUS` for the absence of infinite runs. For termination checks, enumerate reachable states of the model itself. A product graph can drop paths that stop matching the negated formula. [Delivery example](delivery.md)
 
 The comparison concerns corresponding infinite sequences of propositions. If the requirement includes the action history, distinguish the synthetic `Stutter` from actual actions. When the specification adds fairness conditions, includes unobservable intermediate actions, or permits finite termination as written, establish the correspondence before relying on it.
 
@@ -182,7 +220,7 @@ The checker uses the tableau construction by Gerth et al. as its basis. At the e
 
 ## Product graph and emptiness checking
 
-`M ⊨ φ ⇔ L(M × A) = ∅`. Treat every model state as accepting without converting the entire model to a separate BA.
+`L(M × A) = ∅` means that no infinite path violates φ. The options and fairness APIs also account for the existence of eligible infinite paths. Treat every model state as accepting without converting the entire model to a separate BA.
 
 ```text
 roots = I × initial(A)
@@ -191,17 +229,17 @@ while queue is not empty:
     (s, q) = queue.pop_front()
     if the guard of q does not match L(s), skip this vertex
     if q has no BA successors, skip this vertex
-    for (action, t) in model successors (add a self-loop only at terminal states):
+    for (action, t) in model successors (add terminal self-loops under Stutter):
         for r in the BA successors of q:
             if (t, r) is new, store its parent and action and add it to queue
             store the edge (s, q) ─action→ (t, r)
 for C in the strongly connected components of the reachable product graph:
     if C contains an accepting vertex and either has at least 2 vertices or has a self-loop:
         reconstruct a counterexample through the accepting vertex and return Violated
-return Holds
+return no violation
 ```
 
-- Each transition consumes 1 label at its source. A branch ends when the BA has no transition. Add self-loops only for terminal states of the model. Dead ends in the BA or product graph remain dead ends. A BA with no initial states can represent the empty language.
+- Each transition consumes 1 label at its source. A branch ends when the BA has no transition. Only terminal states of the model get synthetic self-loops, and only under `Stutter`. Dead ends in the BA or product graph remain dead ends. A BA with no initial states can represent the empty language.
 - Key visited vertices by the model state and BA state, including the acceptance set index. Use `holds` to check the positive and negative propositions in the guard without constructing the power set of all propositions.
 - The initial release keeps adjacency lists for the reachable subgraph and finds strongly connected components (SCCs) with an iterative implementation of Kosaraju's algorithm. Storing reverse edges lets the implementation separate search from counterexample reconstruction. After graph construction, time and space are both `O(|V| + |E|)`. Converting a formula takes exponential time in the worst case, and the product has at most `|S| × |Q|` vertices.
 
@@ -213,7 +251,7 @@ If an SCC has no internal edge for a strong action assumption, no fair cycle in 
 
 For a product of `V` vertices and `E` edges with `k` fairness assumptions, there are at most `V + 1` SCC passes. Each pass takes `O((k + 1)(V + E))` time including assumption checks. Witness routing takes another `O((k + 1)(V + E))` time. Graph and auxiliary space are `O(V + E + k)`, with up to `O((k + 1)V)` space for the witness. These bounds apply after constructing each product and assume unit-cost model observations and action comparisons.
 
-If the violation search completes without a witness and justice was specified, search separately for a fair execution by checking `Formula::falsity()`. With only action assumptions, take any reachable bottom SCC of the totalized model and repeat a closed walk that takes all its edges. Every action enabled there is taken infinitely often. A terminal bottom SCC repeats its stutter.
+If the violation search completes without a witness and justice was specified or the policy is `InfinitePathsOnly`, search separately for a fair execution by checking `Formula::falsity()`. With `Stutter` and only action assumptions, take any reachable bottom SCC of the totalized model and repeat a closed walk that takes all its edges. Every action enabled there is taken infinitely often. A terminal bottom SCC repeats its stutter.
 
 ## Replaying counterexamples
 
