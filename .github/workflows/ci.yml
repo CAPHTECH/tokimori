@@ -90,5 +90,9 @@ jobs:
         run: python3 -B tools/test_stop_hook.py -v
       - name: Run the full development harness
         run: python3 tools/harness.py all
+      - name: Check standalone Rust tools and benchmark runner
+        run: |
+          rustfmt --edition 2021 --check tools/benchmark.rs tools/check_state_machine.rs
+          python3 tools/benchmark.py --case linear-small --warmups 0 --samples 1 >/dev/null
       - name: Cross-check all total three-state graphs
         run: python3 tools/check_state_machine.py
