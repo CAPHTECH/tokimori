@@ -68,6 +68,41 @@ pub fn find_state_with_limits<M: Model>(
 - `check` tests whether a property holds on all infinite paths. A positive test passes only on `Ok(Holds)`. `Ok(Violated(_))` carries replayable evidence, and `Err` indicates an inconclusive check. Diagnostic types implement `Debug` conditionally. Show the diagnostic together with the requirement ID, property name, and original formula when a test fails.
 - By default, the functions perform exhaustive searches of finite models without limits. `check_with_limits` and `find_state_with_limits` take `Limits` by value as their last argument. `Limits::default()` sets all fields to `None`, which places no fixed upper bound on the corresponding resource. The functions return an error before registering a new element that would exceed a limit. An edge to a visited state leaves the state count unchanged. Reachability searches apply only the model state limit.
 
+### Search and replay diagnostics
+
+The diagnostic API is additive. Existing temporal checks and model searches retain their results, limits, and exploration order.
+
+- `check_response(&model, trigger, response)` checks `G(trigger → F response)` and then starts a separate model-only `find_state` search for the trigger. The formula permits a response at the same position as its trigger, including time zero. `ResponseReport` exposes `verdict` and `trigger_path`, which is a shortest path to a trigger or `None` after a complete search without a match. A reachable trigger and a violating cycle can coexist. An absent trigger explains one form of vacuity.
+- `check_response_with_limits(&model, trigger, response, limits)` starts each search with the same configured limits. The trigger search applies only `model_states`. An error in the temporal check prevents the trigger search from starting. An error in the trigger search is returned even if the temporal check completed. Limits do not share a budget across the two searches.
+- `find_terminal(&model, unexpected)` performs a model-only breadth-first search from all initial states. A state is terminal if its real successor list is empty. The predicate is called only on terminal states, including initial terminals, and selects terminals the application considers unexpected. The result is a shortest path, `None` after complete search without a match, or an error. `find_terminal_with_limits(&model, unexpected, limits)` applies only `model_states`. A real action self-loop is an enabled transition. A dead end in the product can result from a failing automaton guard, while a search budget error leaves the search incomplete.
+- `Path::replay(&self, &model)` checks the path length first, then its initial state and every action with its destination. A zero-step path can be valid. A stutter requires unchanged state and no real successors. `Lasso::replay(&self, &model)` checks every path step through the closing action before checking that the zero-based loop index selects a nonempty cycle and the final state equals the loop entry. Action equality is required only for replay. A successful replay establishes that the path is allowed by the model. Evaluating a temporal formula on the replayed infinite word is a separate check.
+
+`ReplayError` distinguishes `InvalidLength`, `InvalidInitial`, `InvalidStep { index }`, `InvalidStutter { index }`, `InvalidLoopStart { index }`, and `LoopNotClosed`. Action and stutter errors use zero-based step indices. An invalid loop index reports the supplied index.
+
+Use both fields of a response report when the requirement also requires the trigger to be possible.
+
+```rust
+let report = tokimori::check_response(&model, pending, completed)?;
+assert!(matches!(report.verdict, tokimori::Verdict::Holds));
+assert!(report.trigger_path.is_some());
+```
+
+### Search statistics
+
+`check_with_stats(&model, &property, limits)` and `find_state_with_stats(&model, target, limits)` return a `SearchReport` with `result` and `stats`. `result` is the same `Result` as the corresponding search with limits. Statistics record the work of that search. A product guard can prune reachable model branches. A model-only search can stop at the first match. Neither function performs a separate census to fill its report.
+
+| Field | Counting rule |
+|---|---|
+| `model_states` | Each distinct model state successfully registered, including initial states. Duplicate discoveries and failed insertions add nothing. If initial registration fails partway, successful earlier insertions still count. |
+| `model_transitions` | Add the complete length of each `successors` result. Parallel and duplicate entries count separately. Re-expanding a model state in different product vertices counts each call. A list is counted in full even when a limit stops processing it. Synthetic stutters add nothing. |
+| `automaton_states` | Each automaton state successfully registered, including the acceptance set index where applicable. |
+| `product_states` | Each distinct pair of model state and automaton state successfully registered. |
+| `product_edges` | Each successfully stored product edge. Parallel edges and synthetic stutters count. A failed vertex or edge insertion does not count as an edge. |
+
+Model-only reachability has zero automaton and product counts. A report retains all observed counts when a search returns an error. Use its result to distinguish a completed search from partial statistics.
+
+For example, checking `Formula::falsity()` on a model with one initial terminal state builds two automaton states (the true node and the empty node) and two product vertices. The two synthetic stutters count as product edges, and there are no model transitions. The counts in field order are `1, 0, 2, 2, 2`. When comparing measurements, hold the model, formula, limits, enumeration order, and search kind fixed.
+
 ### Contract for model authors
 
 1. Provide at least one initial state. The number of reachable states and the number of successors per state must be finite. The same inputs must produce the same results. Include information about time, randomness, queues, or retry counts in the state or inputs when it affects future behavior.
@@ -92,7 +127,7 @@ On `{p} → ∅ → {p}^ω` at time 0, p and X X p are true, and X p is false. A
 
 ### Conditions for comparison with xiryu
 
-xiryu's `state_machine` has no implicit waiting. To compare infinite paths, explicitly add a self-loop to the specification at normal termination. On the Rust side, check that termination is allowed only in that state. The delivery example compares every state and input combination. For termination checks on a general finite model, enumerate the reachable states of the model itself from its initial states. A product graph drops paths that stop matching the negated formula, which makes it unsuitable for this termination check. [Delivery example](delivery.md)
+xiryu's `state_machine` has no implicit waiting. A comparison of infinite paths requires an agreed specification counterpart for terminal stuttering. For example, consider a model with `s0 → s1` reaching a terminal state and `s0 → s2` reaching a self-loop. Tokimori violates `F s2` via synthetic stuttering at `s1`, while xiryu can verify it because its LTL check excludes the finite dead end. A separate control specification with an explicit loop at `s1` makes the violating branch infinite for xiryu as well. On the Rust side, check that termination is allowed only in that state. The delivery example compares every state and input combination. For termination checks on a general finite model, enumerate the reachable states of the model itself from its initial states. A product graph drops paths that stop matching the negated formula, which makes it unsuitable for this termination check. [Delivery example](delivery.md)
 
 The comparison concerns corresponding infinite sequences of propositions. If the requirement includes the action history, distinguish the synthetic `Stutter` from actual actions. When the specification adds fairness conditions, includes unobservable intermediate actions, or permits finite termination as written, establish the correspondence before relying on it.
 

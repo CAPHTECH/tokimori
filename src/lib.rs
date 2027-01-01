@@ -259,3 +259,162 @@ pub fn find_state_with_limits<M: Model>(
 ) -> SearchResult<M> {
     engine::find_state(model, target, limits)
 }
+
+/// A response-property verdict and the result of an independent trigger search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseReport<S, A> {
+    /// The verdict for `G(trigger -> F response)`.
+    pub verdict: Verdict<S, A>,
+    /// A shortest path to the trigger, or `None` after a complete search.
+    pub trigger_path: Option<Path<S, A>>,
+}
+
+/// Checks a response property and separately searches for a trigger state.
+///
+/// The response may hold at the same position as the trigger, including time zero.
+/// An absent trigger explains one form of vacuity. A reachable trigger does not rule out all vacuity.
+pub fn check_response<M: Model>(
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+) -> Result<ResponseReport<M::State, M::Action>, CheckError> {
+    check_response_with_limits(model, trigger, response, Limits::default())
+}
+
+/// Runs the all-path response check first, then independently searches the model for the trigger.
+///
+/// Each search starts with the same configured limits. Trigger reachability applies only the
+/// model state limit. An error from either search makes the whole operation return that error.
+pub fn check_response_with_limits<M: Model>(
+    model: &M,
+    trigger: M::Atom,
+    response: M::Atom,
+    limits: Limits,
+) -> Result<ResponseReport<M::State, M::Action>, CheckError> {
+    engine::check_response(model, trigger, response, limits)
+}
+
+/// Finds a shortest path to an unexpected terminal state by breadth-first search of the model.
+///
+/// A terminal state has no real successors. The predicate is called only for such states, including
+/// terminal initial states. A completed search with no matching terminal returns `Ok(None)`.
+pub fn find_terminal<M: Model>(
+    model: &M,
+    unexpected: impl Fn(&M::State) -> bool,
+) -> SearchResult<M> {
+    find_terminal_with_limits(model, unexpected, Limits::default())
+}
+
+/// Runs [`find_terminal`] with the model state limit. Other limits do not apply.
+pub fn find_terminal_with_limits<M: Model>(
+    model: &M,
+    unexpected: impl Fn(&M::State) -> bool,
+    limits: Limits,
+) -> SearchResult<M> {
+    engine::find_terminal(model, unexpected, limits)
+}
+
+/// A path or lasso failed to replay against the supplied model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplayError {
+    /// The path does not have exactly one more state than steps.
+    InvalidLength,
+    /// The first state is not one of the model's initial states.
+    InvalidInitial,
+    /// No enabled successor matches both the recorded action and its destination.
+    InvalidStep {
+        /// The zero-based index into the path's steps.
+        index: usize,
+    },
+    /// A synthetic stutter changes state or starts at a state with real successors.
+    InvalidStutter {
+        /// The zero-based index into the path's steps.
+        index: usize,
+    },
+    /// The loop entry index is outside the path's steps and leaves no nonempty cycle.
+    InvalidLoopStart {
+        /// The supplied zero-based loop entry index.
+        index: usize,
+    },
+    /// The last step does not return to the loop entry state.
+    LoopNotClosed,
+}
+
+impl<S, A> Path<S, A> {
+    /// Checks the path's length, initial state, and every step in that order.
+    ///
+    /// A valid initial state may have a zero-step path. Each action must match an enabled
+    /// successor and its destination. A stutter is valid only as a self-loop at a terminal state.
+    pub fn replay<M>(&self, model: &M) -> Result<(), ReplayError>
+    where
+        M: Model<State = S, Action = A>,
+        A: PartialEq,
+    {
+        engine::replay_path(self, model)
+    }
+}
+
+impl<S, A> Lasso<S, A> {
+    /// Replays the path through its closing step, then checks the loop index and closure.
+    ///
+    /// A valid loop repeats at least one step. Replay establishes path validity.
+    /// Evaluating a temporal property on the repeated word is a separate operation.
+    pub fn replay<M>(&self, model: &M) -> Result<(), ReplayError>
+    where
+        M: Model<State = S, Action = A>,
+        A: PartialEq,
+    {
+        engine::replay_lasso(self, model)
+    }
+}
+
+/// A search result and the work observed before it completed or failed.
+#[must_use = "inspect the search result as well as the statistics"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchReport<T> {
+    /// The ordinary result of the corresponding search.
+    pub result: Result<T, CheckError>,
+    /// Statistics collected in that search, including partial counts on error.
+    pub stats: SearchStats,
+}
+
+/// Counts from a single search. Counts on error include work completed before the error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchStats {
+    /// Distinct model states successfully registered during this search.
+    pub model_states: usize,
+    /// Total lengths of all successor lists returned by the model.
+    ///
+    /// Includes duplicates, re-expansions, and whole lists even if a limit interrupts processing.
+    /// Synthetic stutters are excluded.
+    pub model_transitions: usize,
+    /// Automaton states successfully registered, including any acceptance-set index.
+    pub automaton_states: usize,
+    /// Distinct model and automaton state pairs successfully registered.
+    pub product_states: usize,
+    /// Product edges successfully inserted, including parallel edges and synthetic stutters.
+    pub product_edges: usize,
+}
+
+/// Runs [`check_with_limits`] and reports the work done by the same search.
+///
+/// Product guards can leave model branches unexplored, so these counts can be smaller than a
+/// full model traversal. The report retains partial counts if a limit or another error stops it.
+pub fn check_with_stats<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    limits: Limits,
+) -> SearchReport<Verdict<M::State, M::Action>> {
+    engine::check_with_stats(model, property, limits)
+}
+
+/// Runs [`find_state_with_limits`] with statistics until a match, exhaustion, or an error.
+///
+/// Automaton and product counts are zero for this model-only search.
+pub fn find_state_with_stats<M: Model>(
+    model: &M,
+    target: M::Atom,
+    limits: Limits,
+) -> SearchReport<Option<Path<M::State, M::Action>>> {
+    engine::find_state_with_stats(model, target, limits)
+}

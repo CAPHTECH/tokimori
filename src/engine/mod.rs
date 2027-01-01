@@ -87,3 +87,56 @@ impl<S: Clone + Eq + Hash> ModelStates<S> {
         Ok(id)
     }
 }
+
+pub(crate) fn check_response<M: Model>(
+    _model: &M,
+    _trigger: M::Atom,
+    _response: M::Atom,
+    _limits: Limits,
+) -> Result<crate::ResponseReport<M::State, M::Action>, CheckError> {
+    todo!("Phase B: check the response property and trigger reachability")
+}
+
+pub(crate) fn find_terminal<M: Model>(
+    _model: &M,
+    _unexpected: impl Fn(&M::State) -> bool,
+    _limits: Limits,
+) -> SearchResult<M> {
+    todo!("Phase B: find an unexpected terminal state")
+}
+
+pub(crate) fn replay_path<M: Model>(
+    _path: &Path<M::State, M::Action>,
+    _model: &M,
+) -> Result<(), crate::ReplayError>
+where
+    M::Action: PartialEq,
+{
+    todo!("Phase B: replay the recorded path")
+}
+
+pub(crate) fn replay_lasso<M: Model>(
+    _lasso: &crate::Lasso<M::State, M::Action>,
+    _model: &M,
+) -> Result<(), crate::ReplayError>
+where
+    M::Action: PartialEq,
+{
+    todo!("Phase B: replay the recorded lasso")
+}
+
+pub(crate) fn check_with_stats<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+    _limits: Limits,
+) -> crate::SearchReport<Verdict<M::State, M::Action>> {
+    todo!("Phase B: collect statistics during the temporal check")
+}
+
+pub(crate) fn find_state_with_stats<M: Model>(
+    _model: &M,
+    _target: M::Atom,
+    _limits: Limits,
+) -> crate::SearchReport<Option<Path<M::State, M::Action>>> {
+    todo!("Phase B: collect statistics during reachability search")
+}
