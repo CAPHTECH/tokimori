@@ -105,6 +105,7 @@ fn inspect_response() {
 }
 
 fn inspect_termination() {
+    println!("\nTerminal-state search");
     let unexpected = |phase: &Phase| phase != &Phase::Done;
     let normal = find_terminal(&Delivery::Normal, unexpected).expect("check normal termination");
     assert!(normal.is_none());
@@ -119,6 +120,7 @@ fn inspect_termination() {
 }
 
 fn inspect_search_counts() {
+    println!("\nSearch statistics");
     let normal = Delivery::Normal;
     let response = atom(Phase::Pending)
         .implies(atom(Phase::Done).eventually())
