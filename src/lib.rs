@@ -1,6 +1,4 @@
-//! 有限状態モデルの到達性と線形時相論理の検査境界。
-//!
-//! 現段階では型と式の構築を提供する。探索は未実装。
+#![doc = include_str!("../README.md")]
 
 use std::hash::Hash;
 
@@ -110,13 +108,9 @@ pub struct Limits {
 /// 命題型 `P` の線形時相論理式。メソッドは式を消費して合成する。
 #[derive(Debug, Clone)]
 pub struct Formula<P> {
-    // 探索の空スタブからはまだ参照されない。
-    #[allow(dead_code)]
     pub(crate) node: FormulaNode<P>,
 }
 
-// 探索の空スタブからはまだ式木の中身を読み取らない。
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) enum FormulaNode<P> {
     Truth,
