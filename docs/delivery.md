@@ -44,10 +44,19 @@ xiryu では Done に明示した done_loop で観測を継続する。図の St
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Phase { Idle, Pending, Retrying, Done }
+pub enum Phase {
+    Idle,
+    Pending,
+    Retrying,
+    Done,
+}
 
 #[derive(Debug, Clone, Copy)]
-pub enum Command { Submit, DeferOnce, Finish }
+pub enum Command {
+    Submit,
+    DeferOnce,
+    Finish,
+}
 
 pub fn apply(phase: Phase, cmd: Command) -> Option<Phase> {
     use Command::*;
@@ -118,32 +127,44 @@ fn req_delivery_01_complete() {
         .implies(atom(Phase::Done).eventually())
         .globally();
     let verdict = check(&Delivery, &response).expect(ID);
-    assert!(matches!(verdict, Verdict::Holds),
-            "{ID} G(Pending -> F Done) {verdict:?}");
+    assert!(
+        matches!(verdict, Verdict::Holds),
+        "{ID} G(Pending -> F Done) {verdict:?}"
+    );
 }
 
 #[test]
 fn req_delivery_01_trigger_reachable() {
     const ID: &str = "REQ_DELIVERY_01 / trigger Pending";
-    assert!(find_state(&Delivery, Phase::Pending).expect(ID).is_some(), "{ID}");
+    assert!(
+        find_state(&Delivery, Phase::Pending).expect(ID).is_some(),
+        "{ID}"
+    );
 }
 
 #[test]
 fn delivery_retry_branch_reachable() {
     const ID: &str = "delivery.dsl / defer_once target";
-    assert!(find_state(&Delivery, Phase::Retrying).expect(ID).is_some(), "{ID}");
+    assert!(
+        find_state(&Delivery, Phase::Retrying).expect(ID).is_some(),
+        "{ID}"
+    );
 }
+```
 
+次の遷移照合テストは Tokimori の API が未実装の段階から単独で実行できる。
+
+```rust
 #[test]
 fn delivery_transitions_match_spec() {
     use Command::*;
     use Phase::*;
     // 列は Submit, DeferOnce, Finish。期待値は仕様の遷移から取る。
     for (s, expected) in [
-        (Idle,     [Some(Pending), None,           None]),
-        (Pending,  [None,          Some(Retrying), Some(Done)]),
-        (Retrying, [None,          None,           Some(Done)]),
-        (Done,     [None,          None,           None]),
+        (Idle, [Some(Pending), None, None]),
+        (Pending, [None, Some(Retrying), Some(Done)]),
+        (Retrying, [None, None, Some(Done)]),
+        (Done, [None, None, None]),
     ] {
         for (cmd, target) in [Submit, DeferOnce, Finish].into_iter().zip(expected) {
             assert_eq!(apply(s, cmd), target, "delivery.dsl {s:?} {cmd:?}");

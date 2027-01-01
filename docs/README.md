@@ -15,6 +15,7 @@ Idle ──Submit──▶ Pending ──DeferOnce──▶ (Retrying ──Fini
 
 | 目的 | 読む文書 |
 |---|---|
+| 開発に着手する・Rust の定量検査を実行する | [エージェントの手順](../AGENTS.md)・[開発ハーネス](development.md) |
 | AI に形式記述と既存の Rust コードを渡してテストを書かせる | [仕様からテストへの変換規則](spec-to-test.md) |
 | 入力仕様、対象コード、テスト、反例を一続きで見る | [配送処理の設計例](delivery.md) |
 | crate の API と Büchi オートマトンによる検査を実装する | [モデル検査器の設計](checker.md) |
