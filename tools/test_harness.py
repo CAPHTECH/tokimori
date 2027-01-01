@@ -121,11 +121,13 @@ class HarnessTests(unittest.TestCase):
             with self.subTest(formal_model=model):
                 self.assertEqual(requirement["formal"][model], status)
                 self.assertEqual(result["xiryu"][model]["status"], status)
-        for model, verdict in (("delivery", "Holds"), ("retry", "Violated")):
+        for model, verdict, reachable in (
+            ("delivery", "Holds", True), ("retry", "Violated", True), ("missing", "Holds", False),
+        ):
             with self.subTest(implementation_model=model):
                 implementation = requirement["implementation"][model]
                 self.assertEqual(implementation["verdict"], verdict)
-                self.assertIs(implementation["trigger_reachable"], True)
+                self.assertIs(implementation["trigger_reachable"], reachable)
 
         integration = result["delivery_integration"]
         self.assertEqual(requirement["counterexample"], integration["counterexample"])
@@ -195,6 +197,36 @@ class HarnessTests(unittest.TestCase):
                 ))
                 result = self.invoke("example", "--quick", code=1)
                 self.assertIn("REQ_DELIVERY_02", result["error"])
+
+    def test_delivery_rejects_a_formula_requiring_unconditional_completion(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "atom(Phase::Pending)\n        .implies(atom(Phase::Done).eventually())\n        .globally()",
+            "atom(Phase::Done).eventually()",
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("missing", result["error"])
+        self.assertIn("check_response disagrees with check", result["error"])
+
+    def test_delivery_rejects_a_changed_formal_transition(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "transition finish: Pending -> Done",
+            "transition finish: Pending -> Retrying",
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("transition finish: Pending -> Done", result["error"])
+
+    def test_delivery_formal_mapping_allows_reordered_and_spaced_transitions(self):
+        path = self.delivery_document()
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "transition submit: Idle -> Pending\ntransition defer_once: Pending -> Retrying",
+            "transition defer_once: Pending -> Retrying\ntransition submit: Idle  ->  Pending",
+        ))
+        self.assertEqual(self.invoke("example", "--quick")["status"], "passed")
 
     def test_delivery_requires_the_named_trigger_test(self):
         path = self.delivery_document(with_crate=True)

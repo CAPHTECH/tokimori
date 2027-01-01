@@ -145,6 +145,22 @@ fn report(graph: &Graph, index: usize) -> Result<(), String> {
         }
     }
 
+    if let Verdict::Violated(lasso) = &response.verdict {
+        // The closing state duplicates the loop entry. A response occurs eventually
+        // from any trigger if the cycle contains s2; otherwise only a later prefix
+        // occurrence of s2 can discharge a trigger.
+        let word = &lasso.path.states[..lasso.path.steps.len()];
+        let after_last_goal = word
+            .iter()
+            .rposition(|&state| state == 2)
+            .map_or(0, |i| i + 1);
+        if after_last_goal > lasso.loop_start || !word[after_last_goal..].contains(&1) {
+            return Err(format!(
+                "{context}: check_response counterexample satisfies leads_to"
+            ));
+        }
+    }
+
     let inevitable_export = encode_export(graph, &inevitable)
         .map_err(|error| format!("{context}, export inevitable: {error:?}"))?;
     let leads_to_export = encode_export(graph, &leads_to)

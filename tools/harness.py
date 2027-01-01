@@ -62,13 +62,37 @@ def replace_once(text, old, new):
 def check_spec(directory, doc, spec):
     if DELIVERY_REQUIREMENT["declaration"] not in spec.splitlines():
         raise Failure(f"{DELIVERY_REQUIREMENT['requirement_id']}: expected Pending -> Done response property")
+    submit = "transition submit: Idle -> Pending"
+    finish_retry = "transition finish_retry: Retrying -> Done"
+    expected = sorted([
+        "initial Idle",
+        submit,
+        "transition defer_once: Pending -> Retrying",
+        "transition finish: Pending -> Done",
+        finish_retry,
+        "transition done_loop: Done -> Done",
+    ])
+    lines = spec.splitlines(keepends=True)
+    model_lines = {}
+    for index, line in enumerate(lines):
+        tokens = line.split()
+        if tokens and tokens[0] in ("initial", "transition"):
+            model_lines[index] = " ".join(tokens)
+    actual = sorted(model_lines.values())
+    if actual != expected:
+        raise Failure(f"delivery.dsl: expected reviewed initial state and transitions {expected}, got {actual}")
+
+    positions = {line: index for index, line in model_lines.items()}
+    retry = lines.copy()
+    retry[positions[finish_retry]] = "transition finish_retry: Retrying -> Retrying\n"
+    missing = lines.copy()
+    missing[positions[submit]] = "\n"
     trace = block(doc, "json", '"loop_start"')
     (directory / "retry.json").write_text(trace)
     models = [
         ("delivery", spec, 0, "VERIFIED"),
-        ("retry", replace_once(spec, "finish_retry: Retrying -> Done",
-                               "finish_retry: Retrying -> Retrying"), 1, "VIOLATION"),
-        ("missing", replace_once(spec, "transition submit: Idle -> Pending", ""), 3, "VACUOUS"),
+        ("retry", "".join(retry), 1, "VIOLATION"),
+        ("missing", "".join(missing), 3, "VACUOUS"),
     ]
     flags = ["--domain", "state_machine", "--json"]
     checks = {}
@@ -205,6 +229,7 @@ def check_delivery_integration(directory, consumer, doc, report):
 
     faulty = replace_once(lib, "(Retrying, Finish) => Some(Done)",
                           "(Retrying, Finish) => Some(Retrying)")
+    missing = replace_once(lib, "(Idle, Submit) => Some(Pending)", "(Idle, Submit) => None")
     # Retain the documented construction of the formula and its call to check.
     prefix, assertion, _ = tests.partition("    assert!(")
     if not assertion or "let verdict = check(" not in prefix:
@@ -281,9 +306,10 @@ def check_delivery_integration(directory, consumer, doc, report):
     }
 """
     implementation = {}
-    for name, src, extra, expected_verdict in (
-        ("delivery", lib, "", "Holds"),
-        ("retry", faulty, retry_trace, "Violated"),
+    for name, src, extra, expected_verdict, expected_trigger in (
+        ("delivery", lib, "", "Holds", True),
+        ("retry", faulty, retry_trace, "Violated", True),
+        ("missing", missing, "", "Holds", False),
     ):
         (consumer / f"src/bin/{name}.rs").write_text(
             "mod delivery {\n" + src + "}\n" + model + main + extra + "}\n"
@@ -291,9 +317,9 @@ def check_delivery_integration(directory, consumer, doc, report):
         response, *output = run(consumer, "cargo", "run", "--quiet", "--bin", name).splitlines()
         implementation[name] = json.loads(response)
         if (implementation[name]["verdict"] != expected_verdict
-                or implementation[name]["trigger_reachable"] is not True):
-            raise Failure(f"{name}: expected {expected_verdict} with a reachable trigger, "
-                          f"got {implementation[name]}")
+                or implementation[name]["trigger_reachable"] is not expected_trigger):
+            raise Failure(f"{name}: expected {expected_verdict} with trigger reachability "
+                          f"{expected_trigger}, got {implementation[name]}")
         if name == "retry":
             exported, loop_start, initial, *edges = output
 

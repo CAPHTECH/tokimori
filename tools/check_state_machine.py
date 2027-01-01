@@ -213,7 +213,8 @@ def check_batch(directory, specs, expected):
         expected_code = max(EXIT_CODES[status] for status in batch.values())
         require(
             report.get("schema") == "xiryu-domain-check/v1" and report.get("domain") == "state_machine"
-            and result.returncode == report.get("exit_code") == expected_code,
+            and type(report.get("exit_code")) is int
+            and result.returncode == report["exit_code"] == expected_code,
             context, f"unexpected check exit {result.returncode}, expected {expected_code}: {result.stderr.strip()}",
         )
         rows = report.get("results")
@@ -224,8 +225,9 @@ def check_batch(directory, specs, expected):
             require(path in batch, context, f"unexpected or duplicate result for {path}")
             status = batch.pop(path)
             require(
-                row.get("status") == status and row.get("exit_code") == EXIT_CODES[status]
-                and row.get("mode") == "ltl_complete" and row.get("steps") == 6
+                row.get("status") == status and type(row.get("exit_code")) is int
+                and row["exit_code"] == EXIT_CODES[status] and row.get("mode") == "ltl_complete"
+                and type(row.get("steps")) is int and row["steps"] == 6
                 and row.get("assurance") == ("none" if status == "VACUOUS" else "declarative+tv+explore")
                 and row.get("error") is None,
                 Path(path).stem, f"expected {status} in ltl_complete with steps 6, got {row}",
@@ -241,7 +243,7 @@ def check_trace(directory, spec, property, trace):
     report = read_json(result.stdout, context)
     closing_step = len(trace["steps"]) - 1
     require(
-        result.returncode == report.get("exit_code") == 1
+        type(report.get("exit_code")) is int and result.returncode == report["exit_code"] == 1
         and report.get("schema") == "xiryu-trace-check/v1" and report.get("spec_domain") == "state_machine"
         and report.get("status") == "PROPERTY_VIOLATED"
         and report.get("check_init") is True and report.get("action_inference_used") is False
