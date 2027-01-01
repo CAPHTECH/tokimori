@@ -1,0 +1,95 @@
+use tokimori::{atom, check, Model, Step, Verdict};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Process {
+    A,
+    B,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Phase {
+    Idle,
+    Waiting,
+    Holding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operation {
+    Request,
+    Acquire,
+    Release,
+}
+
+struct Lock;
+
+impl Model for Lock {
+    type State = [Phase; 2];
+    type Action = (Process, Operation);
+    type Atom = (Process, Phase);
+
+    fn initial(&self) -> Vec<Self::State> {
+        vec![[Phase::Idle; 2]]
+    }
+
+    fn successors(&self, state: &Self::State) -> Vec<(Self::Action, Self::State)> {
+        use Operation::*;
+        use Phase::*;
+
+        let available = !state.contains(&Holding);
+        [Process::A, Process::B]
+            .into_iter()
+            .filter_map(|process| {
+                let index = process as usize;
+                let (operation, phase) = match state[index] {
+                    Idle => (Request, Waiting),
+                    Waiting if available => (Acquire, Holding),
+                    Waiting => return None,
+                    Holding => (Release, Idle),
+                };
+                let mut next = *state;
+                next[index] = phase;
+                Some(((process, operation), next))
+            })
+            .collect()
+    }
+
+    fn holds(&self, state: &Self::State, &(process, phase): &Self::Atom) -> bool {
+        state[process as usize] == phase
+    }
+}
+
+fn main() {
+    use Phase::{Holding, Waiting};
+    use Process::{A, B};
+
+    let exclusion = atom((A, Holding)).and(atom((B, Holding))).not().globally();
+    let safety = check(&Lock, &exclusion).expect("check mutual exclusion");
+    assert_eq!(safety, Verdict::Holds);
+    println!("Safety holds: A and B never hold the lock at the same time");
+
+    let progress = atom((B, Waiting))
+        .implies(atom((B, Holding)).eventually())
+        .globally();
+    let Verdict::Violated(lasso) = check(&Lock, &progress).expect("check progress for B") else {
+        panic!("expected a starvation counterexample for B");
+    };
+    assert!(lasso.path.states[lasso.loop_start..]
+        .iter()
+        .all(|state| state[B as usize] == Waiting));
+    assert!(lasso.path.steps[lasso.loop_start..].contains(&Step::Action((A, Operation::Acquire))));
+
+    println!("Liveness fails: B waits while A repeatedly acquires the lock (no implicit fairness)");
+    println!(
+        "  Counterexample (repeat from position {})",
+        lasso.loop_start
+    );
+    for (index, ([a, b], step)) in lasso.path.states.iter().zip(&lasso.path.steps).enumerate() {
+        println!("    [{index}] A={a:?} B={b:?} --{step:?}-->");
+    }
+    let [a, b] = lasso
+        .path
+        .states
+        .last()
+        .expect("the counterexample must have a final state");
+    println!("    A={a:?} B={b:?} ↩ [{}]", lasso.loop_start);
+}

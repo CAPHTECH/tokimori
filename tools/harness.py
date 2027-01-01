@@ -1,4 +1,4 @@
-"""Development checks for the Tokimori crate and the independent delivery example."""
+"""Development checks for the Tokimori crate and the delivery example."""
 import argparse
 import json
 import re
@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RCA = "rust-code-analysis-cli"
 CARGO_FLAGS = ["--workspace", "--all-features"]
+TRACE_FIELDS = ("status", "scope", "spec_domain", "tv_obligations_checked")
 
 
 class Failure(Exception):
@@ -63,18 +64,26 @@ def check_spec(directory, doc):
         if row["status"] != status or row["mode"] != "ltl_complete":
             raise Failure(f"{path}: expected {status} in ltl_complete, got {row}")
         checks[name] = {k: row[k] for k in ("status", "mode", "steps", "detail", "assurance", "scope", "unmodeled")}
+    for name, row in check_traces(directory, "retry.json").items():
+        checks[name]["trace"] = {key: row[key] for key in TRACE_FIELDS}
+    return checks
+
+
+def check_traces(directory, trace):
+    checks = {}
     for name, code, status in [("delivery", 5, "INVALID_TRACE"), ("retry", 1, "PROPERTY_VIOLATED")]:
-        row = json.loads(run(directory, "xiryu", "trace", "check", *flags,
-                             f"{name}.dsl", "retry.json", expected=code))
-        if row["status"] != status or (code == 5 and row["invalid_step"] != 3):
-            raise Failure(f"{name}: unexpected trace verdict {row}")
-        checks[name]["trace"] = {k: row[k] for k in
-                                ("status", "scope", "spec_domain", "tv_obligations_checked")}
+        row = json.loads(run(directory, "xiryu", "trace", "check", "--domain", "state_machine",
+                             "--json", f"{name}.dsl", trace, expected=code))
+        if row["status"] != status or (name == "delivery" and row["invalid_step"] != 3):
+            raise Failure(f"{trace} against {name}.dsl: unexpected trace verdict {row}")
+        checks[name] = {key: row[key] for key in TRACE_FIELDS}
+        if name == "delivery":
+            checks[name]["invalid_step"] = row["invalid_step"]
     return checks
 
 
 def example_crate(directory, doc):
-    # Only executable, independent blocks. Do not stub the future Tokimori API.
+    # Measure the standalone transition example independently of Tokimori.
     lib = block(doc, "rust", "pub fn apply(")
     test = block(doc, "rust", "fn delivery_transitions_match_spec()")
     (directory / "Cargo.toml").write_text(
@@ -86,6 +95,77 @@ def example_crate(directory, doc):
     (directory / "tests/contract.rs").write_text(
         "use delivery::{apply, Command, Phase};\n\n" + test
     )
+
+
+def check_delivery_integration(directory, doc, report):
+    lib = block(doc, "rust", "pub fn apply(")
+    model = block(doc, "rust", "impl Model for Delivery")
+    tests = block(doc, "rust", "fn req_delivery_01_complete()")
+    transition = block(doc, "rust", "fn delivery_transitions_match_spec()")
+    consumer = directory / "delivery-integration"
+    (consumer / "tests").mkdir(parents=True)
+    (consumer / "src").mkdir()
+    (consumer / "Cargo.toml").write_text(
+        '[package]\nname = "delivery-integration"\nversion = "0.0.0"\nedition = "2021"\n'
+        '[workspace]\n[dependencies]\n'
+        f"tokimori.path = {json.dumps(str(ROOT), ensure_ascii=False)}\n"
+    )
+    (consumer / "tests/document.rs").write_text(
+        "mod delivery {\n" + lib + "}\n" + model + tests + transition
+    )
+    counts = test_counts(run(consumer, "cargo", "test", "--test", "document"))
+    expected = {"passed": 4, "ignored": 0, "filtered": 0}
+    if counts != expected:
+        raise Failure(f"delivery document tests: expected {expected}, got {counts}")
+    report["tests"] = counts
+
+    faulty = replace_once(lib, "(Retrying, Finish) => Some(Done)",
+                          "(Retrying, Finish) => Some(Retrying)")
+    # Retain the documented construction of the formula and its call to check.
+    prefix, assertion, _ = tests.partition("    assert!(")
+    if not assertion or "let verdict = check(" not in prefix:
+        raise Failure("expected the documented response check before its assertion")
+    main = replace_once(prefix, "#[test]\nfn req_delivery_01_complete()", "fn main()")
+    (consumer / "src/main.rs").write_text(
+        "mod delivery {\n" + faulty + "}\n" + model + main + r"""
+    let Verdict::Violated(witness) = verdict else {
+        panic!("REQ_DELIVERY_01: the retry fault must violate the response property");
+    };
+    let states = witness.path.states;
+    let steps = witness.path.steps;
+    let loop_start = witness.loop_start;
+    assert_eq!(states.len(), steps.len() + 1);
+    assert!(Delivery.initial().contains(&states[0]));
+    assert!(loop_start < steps.len());
+    assert_eq!(states.last(), Some(&states[loop_start]));
+    println!("{loop_start}");
+    println!("{:?}", states[0]);
+    for (states, step) in states.windows(2).zip(steps) {
+        let tokimori::Step::Action(command) = step else {
+            panic!("retry counterexample contains a terminal stutter");
+        };
+        assert_eq!(apply(states[0], command), Some(states[1]));
+        let action = match command {
+            Command::Submit => "submit",
+            Command::DeferOnce => "defer_once",
+            Command::Finish if states[0] == Phase::Retrying => "finish_retry",
+            Command::Finish => "finish",
+        };
+        println!("{action} {:?}", states[1]);
+    }
+}
+"""
+    )
+    loop_start, initial, *edges = run(consumer, "cargo", "run", "--quiet").splitlines()
+    trace_steps = [{"state": {"state": initial}}]
+    for edge in edges:
+        action, state = edge.split()
+        trace_steps.append({"action": action, "state": {"state": state}})
+    trace = {"steps": trace_steps, "loop_start": int(loop_start)}
+    trace_file = "tokimori-counterexample.json"
+    (directory / trace_file).write_text(json.dumps(trace))
+    report["counterexample"] = trace
+    report["trace_checks"] = check_traces(directory, trace_file)
 
 
 def test_counts(output):
@@ -208,6 +288,9 @@ def check(args, result):
             example_crate(directory, doc)
             result["example"] = {}
             check_rust(directory, result["example"], args.quick or target != "example")
+            if has_crate:
+                result["delivery_integration"] = {}
+                check_delivery_integration(directory, doc, result["delivery_integration"])
     if args.scope != "example" and has_crate:
         result["crate"] = {}
         check_rust(ROOT, result["crate"], args.quick)

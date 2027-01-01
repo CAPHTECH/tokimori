@@ -1,12 +1,15 @@
 [package]
 name = "tokimori"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Finite-state model checking for temporal properties in Rust tests"
 readme = "README.md"
 keywords = ["model-checking", "ltl", "verification", "temporal-logic", "testing"]
 categories = ["development-tools::testing", "algorithms"]
-include = ["/README.md", "/src/**", "/tests/**"]
+repository = "https://github.com/CAPHTECH/tokimori"
+homepage = "https://caphtech.github.io/tokimori/"
+license = "MIT OR Apache-2.0"
+include = ["/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src/**", "/tests/**", "/examples/**"]
 
 [workspace]
 resolver = "2"

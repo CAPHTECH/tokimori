@@ -1,19 +1,19 @@
-# xiryu の形式記述から Rust の時相論理テストを書く
+# Writing Rust Temporal Logic Tests from xiryu Specifications
 
-[設計の入口](README.md) · [一連の具体例](delivery.md) · [公開 API](checker.md)
+[Design overview](README.md) · [Worked example](delivery.md) · [Public API](checker.md#public-api)
 
-## テストを作るときの原則
+## Principles for writing tests
 
-最初の対象は xiryu の `state_machine` ドメインの `.dsl` とする。AI に任せるのは、仕様上の性質の抽出、実装上の対応候補の特定、Rust テストの記述、失敗の説明である。仕様の意味や検査範囲を変える判断は、テスト作成と切り離す。将来は、意味と対応が確定した部分を同じ API への決定的な変換に置き換える。
+The initial scope is `.dsl` files in xiryu's `state_machine` domain. AI helps extract the specified properties, identify candidate mappings to the implementation, write Rust tests, and explain failures. Review decisions that change the specification's meaning or the scope of verification separately from test writing. Later, a deterministic translator can target the same API wherever the semantics and mappings have been established.
 
-テストは次の二つの問いに答える。
+Each test answers two questions.
 
-1. **どの実行を調べるか。** 初期状態、環境が選べる操作、状態の同一性、停止、時刻の単位を決める。実装に対応する `Model` を手書きし、複数の要求から再利用する。
-2. **その実行に何を要求するか。** 仕様の命題を実装の観測に結び付け、性質ごとに Rust のテスト関数を作る。式とその根拠は失敗後も変えない。
+1. **Which executions should it examine?** Define the initial states, actions available to the environment, state identity, termination, and the unit of time. Write a `Model` that corresponds to the implementation and reuse it across requirements.
+2. **What must hold on those executions?** Map the specification's propositions to observations in the implementation and write a Rust test function for each property. Keep the formula and its rationale fixed when a test fails.
 
-## 人と AI の作業手順
+## Workflow for people and AI
 
-[配送例](delivery.md)での最小の変換は次の通り。要求 ID はテスト名と診断に引き継ぎ、入力操作は別途確認したモデルから得る。
+The following is the smallest translation needed for the [delivery example](delivery.md). Carry the requirement ID into the test name and diagnostics. Take the available input actions from a separately reviewed model.
 
 ```text
 #: id: REQ_DELIVERY_01
@@ -23,121 +23,127 @@ G(Pending → F Done)
     ↓
 atom(Phase::Pending).implies(atom(Phase::Done).eventually()).globally()
     ↓
-check(&Delivery, &response)     全経路に対する主検査
-find_state(&Delivery, Phase::Pending)  前件の到達性を確認する補助検査
+check(&Delivery, &response)            Main check over all paths
+find_state(&Delivery, Phase::Pending)  Supplementary check for antecedent reachability
 ```
 
-### 1. 仕様の宣言を棚卸しする
+### 1. Inventory the specification declarations
 
-入力は形式記述の版、要求 ID、宣言の位置、検査対象の Rust モジュール、既存のテストとアダプタ。まず対象とする宣言を列挙し、各行に「変換可能」「対応未確定」「意味論が未対応」のいずれかを付ける。自由記述を補って新しい保証を作らない。
+Gather the formal specification version, requirement IDs, declaration locations, the Rust module under test, and the existing tests and adapters. List the declarations in scope and mark each one as translatable, mapping unresolved, or semantics unsupported. Limit the guarantees to what the formal declarations establish.
 
-たとえば `leads_to state == Pending -> state == Done` で、Pending が一件のジョブを表すのか、キューに何かがあることを表すのかを区別する。複数ジョブがあるときに `G(何か受付 → F 何か完了)` とすると、別のジョブの完了で義務が消えてしまう。有限の ID ごとに対応する要求と完了を観測できるか、ID の再利用を含めて確認する。対応できなければその宣言を保留する。
+For example, in `leads_to state == Pending -> state == Done`, establish whether `Pending` represents one job or a nonempty queue. For multiple jobs, `G(some job accepted → F some job completed)` allows the completion of one job to discharge the obligation for another. For each ID in a finite set, check whether the matching submission and completion can be observed, including when IDs are reused. Leave the declaration pending if no matching observation can be established.
 
-### 2. 実装を観測する方法を固める
+### 2. Establish how to observe the implementation
 
-| 確認すること | 見落とすと起きること |
+| What to check | What can go wrong |
 |---|---|
-| 初期化の全パターンと入力の有限範囲 | 異常を起こす初期状態や操作が抜ける |
-| 1 ステップの定義、内部遷移、操作の拒否 | X や期限付き性質の意味がずれる |
-| どの状態変数が次の動作を決めるか | 予算や未処理入力を捨てることで別の将来を同一視する |
-| 各命題の型、実装のフィールド・関数、評価の時点 | 「送信した」と「相手が受領した」を取り違える |
-| 停止の扱い、待機操作、公平性 | 許された永久待機を検査から消してしまう |
-| 外部効果の観測点 | 状態だけが Done になり、本来の出力がなくても通る |
+| All initialization cases and the finite input range | An initial state or action that triggers a fault can be omitted. |
+| The definition of a step, internal transitions, and rejection of actions | `X` or a property with a deadline can acquire a different meaning. |
+| Which state variables determine the next action | Discarding budgets or unprocessed inputs can conflate states with different futures. |
+| Each proposition's type, the corresponding fields or functions, and when to evaluate it | The test can confuse sending a message with the recipient receiving it. |
+| Termination, wait actions, and fairness | A permitted execution that waits forever can be lost from the check. |
+| Where external effects are observed | The test can pass when the state becomes `Done` even though the required output is missing. |
 
-実装が出力するコマンドやイベントも要求の対象なら、純粋な遷移関数の出力を状態に保存して命題にする。終端で直前イベントが持続する解釈が不適切なら、観測設計が決まるまで保留する。外部サービスによる受領の保証をローカルな送信結果だけで代用しない。
+If a requirement covers commands or events emitted by the implementation, record the pure transition function's output in the state and expose it as a proposition. If the most recent event should not persist at a terminal state, defer the test until the observation semantics are settled. A guarantee of receipt by an external service requires evidence of receipt. A local send result alone is insufficient.
 
-既存の実装で可能な操作を、仕様のガードを使って列挙から削らない。受理されない入力が本当に無効果かは別途照合する。仕様が環境を制限するなら、その制限と根拠を明記する。有限ログしか得られない場合の全経路検査は保留する。
+Enumerate all actions allowed by the existing implementation, even if the specification guards would exclude some of them. Verify separately whether rejected inputs truly have no effect. If the specification restricts the environment, state the restriction and its rationale. Defer all-path checking when the available observations are limited to a finite log.
 
-### 3. 宣言の種類ごとにテストを分ける
+### 3. Separate tests by declaration type
 
-以下は意味が一致することを確認できた場合の変換規則。P と Q は時刻 0 を含む各状態で判定する。最初の生成器では単一の状態述語を一つの型付き命題として登録できる範囲を扱う。
+Apply these translation rules once the semantics have been confirmed to match. Evaluate `P` and `Q` in each state, including time 0. The initial generator covers cases in which a single state predicate can be registered as one typed atomic proposition.
 
-| 仕様上の意味 | Tokimori での検査 | 注意点 |
+| Meaning in the specification | Tokimori check | Notes |
 |---|---|---|
-| 初期状態で P | `check(m, &atom(P))` | 複数の初期状態のすべてで必要 |
-| 全到達状態で P | `check(m, &atom(P).globally())` | 初期状態も含む |
-| いつか P になる経路が存在 | `find_state(m, P)` が Some | 全経路で要求する F P とは量化が違う |
-| すべての実行でいずれ P | `check(m, &atom(P).eventually())` | P が起きない閉路一つで違反 |
-| P が成立するたびに現在以降のどこかで Q | `G(P → F Q)` | `atom(P).implies(atom(Q).eventually()).globally()` |
-| P の後、次の時点以降のどこかで Q | `G(P → X F Q)` | 同時応答だけでは満たさない |
-| Q まで P が必要で Q の発生も必須 | `P U Q` | Q が最初から真なら P は不要 |
-| Q が永久に起きなくても P が続けばよい | `P W Q` | 強い Until との識別例を用意する |
+| `P` holds initially | `check(m, &atom(P))` | Requires `P` in every initial state. |
+| `P` holds in every reachable state | `check(m, &atom(P).globally())` | Includes the initial states. |
+| Some path eventually reaches `P` | `find_state(m, P)` returns `Some` | This is existential reachability. `F P` checked on every path is universal. |
+| Every execution eventually reaches `P` | `check(m, &atom(P).eventually())` | A single execution that enters a cycle and never satisfies `P` violates the property. |
+| Whenever `P` holds, `Q` holds now or at some later point | `G(P → F Q)` | `atom(P).implies(atom(Q).eventually()).globally()` |
+| After `P`, `Q` holds at some point from the next step onward | `G(P → X F Q)` | A simultaneous response alone is insufficient. |
+| `P` must hold until `Q` occurs, and `Q` must occur | `P U Q` | If `Q` already holds initially, `P` is unnecessary. |
+| `P` must hold until `Q` occurs, or forever if `Q` never occurs | `P W Q` | Include a test that distinguishes it from strong until. |
 
-前件のある応答性には、前件が到達可能かを確認する補助テストを付ける。到達不能が意図された場合は、その前提と理由を明示して補助検査の期待を決める。前件への到達だけであらゆる空虚な成立を排除できるとは主張しない。
+For a response property with an antecedent, add a supplementary test for the antecedent's reachability. If the antecedent is intentionally unreachable, document that assumption and its rationale before setting the expectation for the supplementary test. Reaching the antecedent rules out this one cause of vacuity.
 
-数ステップ以内、実時間制約、弱公平性付き応答、履歴・二状態関係、分岐時相論理、確率、未解決の量化は初期の自動変換範囲外。たとえば「3 手以内の完了」を無期限の F に落とすと 4 手目の完了が通る。仕様が許す終端・無操作遷移や 1 ステップの意味が異なる場合も、自動変換を保留する。元の言語の探索深さをテストの時間制限として流用しない。
+The proposed automatic translator excludes bounds in steps, real-time constraints, responses under weak fairness, histories and relations between states, branching temporal logic, probabilities, and unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer automatic translation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
 
-### 4. テストをレビューする
+### 4. Review the tests
 
-- 要求 ID と元の宣言からテスト関数を追え、失敗から元の式と観測方法へ戻れるか。同じ要求に複数の性質がある場合は別々に扱う。
-- 正常例のほかに、誤った実装でも通ってしまう可能性を示す最小の変更を一つ試す。対象の分岐を変えて、本来のテストが期待した理由で落ちるかを確認する。変更は検証用コピー内に閉じる。
-- 判定不能やテストの未実行を成功に数えない。反例の操作を対象に再適用し、最初の状態、各操作の結果、最後から周期入口への戻り、命題値を確認する。
-- 失敗の原因が実装・仕様・観測の対応・検査器のどこにあるかを切り分ける。同じ式が通るまで操作を減らしたり、期待値を実測値に合わせたりしない。
+- Confirm that a reviewer can trace the requirement ID and source declaration to the test function, and trace a failure back to the original formula and the observations used. Handle each property separately when a requirement contains more than one.
+- Alongside the correct example, try one minimal implementation change that a weak test might overlook. Change the relevant branch and check that the intended test fails for the expected reason. Keep the change confined to a verification copy.
+- Count only completed checks with a successful verdict as successes. Replay the counterexample's actions against the system under test. Check the initial state, the result of every action, the return from the final state to the period entry, and the proposition values.
+- Determine whether the cause of a failure is in the implementation, the specification, the observation mapping, or the checker. Keep the actions and expected results fixed while investigating the failure.
 
-### AI への依頼テンプレート
+### Request template for AI
 
 ```text
-対象の xiryu 仕様 <版・ドメイン・パス・要求 ID> と Rust 実装 <モジュール> を読み、
-既存の Model <型名または未作成> を使って Tokimori のテストを書いてください。
-最初に要求 ID、原文の性質、経路量化、時刻の単位、終端、公平性、
-入力範囲、命題と実装の対応を示してください。
-対応が不明な宣言は理由と必要な判断を残し、独立に変換できる宣言を進めてください。
-実装の後続は実装自身から取得し、仕様の期待値で枝を除外しないでください。
-応答性と前件の到達性を分け、正常例と違反例で観測点を確認してください。
-最後に宣言とテストの対応、実行結果、反例、未検査の範囲を報告してください。
+Read the xiryu specification <version, domain, path, requirement ID> and Rust
+implementation <module>. Use the existing Model <type name, or indicate that it
+has not been created> to write Tokimori tests.
+First identify the requirement ID, original property, path quantification, unit
+of time, termination, fairness, input range, and the mapping from propositions
+to the implementation.
+For each declaration with an unclear mapping, record the reason and the
+decision needed. Continue with declarations that can be translated independently.
+Get successors from the implementation itself. Preserve all branches it allows
+regardless of the specification's expected results.
+Check the response property separately from antecedent reachability. Use a
+correct example and a violating example to confirm the observations.
+Finally, report the declaration-to-test mapping, execution results,
+counterexamples, and what remains unchecked.
 ```
 
-## 将来の自動生成
+## Future automatic generation
 
-初版では上の表と [Rust の実例](delivery.md) を人と AI が使う。自動化の段階でも検査器の API と手書きの `Model` を維持する。仕様を読む部分は生成時だけ動かす。
+In the first release, people and AI use the tables above and the [worked Rust example](delivery.md). Automation retains the checker's API and the handwritten `Model`. The specification reader runs only during generation.
 
 ```text
-xiryu のフロントエンド → 解析した宣言と出典 → 意味を保てるか判定
-                                         ↓
-確認済みの Rust との対応 ──────▶ テストごとの生成内容を確定
-                                         ↓
-                                 Rust のテスト関数
+xiryu frontend → parsed declarations and provenance → check semantic compatibility
+                                                             ↓
+reviewed mapping to Rust ────────────────────────▶ determine the content of each test
+                                                             ↓
+                                                     Rust test functions
 ```
 
-### 生成器が受け渡す最小の情報
+### Minimum information exchanged during generation
 
-次の表は内部データの設計。ユーザーが記入する仕様ファイルは追加しない。出典は元の処理系、Rust シンボルはレビュー済みの対応から得る。自由文の Rust 式を形式記述からコードに貼り込まない。
+The following table describes the internal data model. It adds no user-authored specification files. Obtain provenance from the original tooling and Rust symbols from the reviewed mapping. Limit code generation to the reviewed mapping instead of inserting free-form Rust expressions from the formal specification.
 
-| 情報 | 配送例の値 | 用途 |
+| Information | Delivery example | Purpose |
 |---|---|---|
-| ドメイン・仕様単位・宣言種別・ID | state_machine / delivery.dsl / leads_to / REQ_DELIVERY_01 | 宣言を一意に参照する。行番号は診断用 |
-| 要求 ID の集合、元ファイルと版、宣言位置 | REQ_DELIVERY_01、delivery.dsl の leads_to | 差分レビューと失敗の追跡 |
-| 検査の種類と構文木 | `All(G(Implies(Pending,F(Done))))` | 全称 LTL と `Reach(Retrying)` を別種として保持 |
-| モデルと命題の対応 | Delivery、Phase::Pending、Phase::Done | 検証済みの Rust の型・パスを参照 |
-| 意味論と適用範囲 | 1 ジョブ、受理操作 1 回、停止時に状態維持、公平性なし | 対象モデルと仕様の意味の一致を確認 |
-| テストの役割 | 主検査 / 前件到達 / 分岐到達 / 遷移照合 | 同じ宣言から出る複数のテストを識別 |
+| Domain, specification unit, declaration kind, and ID | `state_machine` / `delivery.dsl` / `leads_to` / `REQ_DELIVERY_01` | Identify the declaration uniquely. Use line numbers for diagnostics. |
+| Set of requirement IDs, source file and version, and declaration location | `REQ_DELIVERY_01`, the `leads_to` declaration in `delivery.dsl` | Review changes and trace failures. |
+| Check kind and syntax tree | `All(G(Implies(Pending,F(Done))))` | Keep universal LTL and `Reach(Retrying)` as different kinds of check. |
+| Model and proposition mapping | `Delivery`, `Phase::Pending`, `Phase::Done` | Refer to verified Rust types and paths. |
+| Semantics and scope | One job, one accepted action per step, state persists at termination, no fairness | Confirm that the model and specification have matching semantics. |
+| Test role | Main check / antecedent reachability / branch reachability / transition comparison | Distinguish tests generated from the same declaration. |
 
-生成する関数のキーは仕様単位、宣言種別、安定した宣言 ID、対象モデル、役割の組。補助検査には元の操作やモデルの識別子を使う。Rust の識別子への変換で衝突したら診断する。生成順はキーで固定し、日時やローカルの絶対パスに依存させない。
+The key for each generated function combines the specification unit, declaration kind, stable declaration ID, target model, and role. Supplementary checks use identifiers from the source action or model. Report any collisions when converting keys to Rust identifiers. Use the key to fix the generation order independently of timestamps and local absolute paths.
 
-### xiryu からの変換手順
+### Translating from xiryu
 
-[配送例で確認した出力](delivery.md#検証記録)に基づく案。入力は元の `.dsl` とドメイン定義、xiryu の版、対象 Rust モデルとの対応とする。include があるときは参照先も同じ版で扱う。
+This proposal is based on [the observed output for the delivery example](delivery.md#verification-record). The inputs are the original `.dsl`, the domain definition, the xiryu version, and the mapping to the target Rust model. Resolve any included files at the same version.
 
-1. `xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` で仕様と展開結果を確認する。機械処理には `--json` の結果と終了コードを用いる。判定と生成可否は独立で、仕様自身に反例があればまず報告し、期待値を反転してテストを通さない。
-2. 将来の生成器は版を固定した xiryu の宣言型フロントエンドで元の宣言、`#: id:`、出典、式を取得する設計とする。その接続 API は未実装。CLI の判定 JSON だけから式を復元しない。実測で `.xry` には `always_eventually` が出力されたが ID は残らなかった。出典と展開結果が対応しないときは保留する。
-3. 以下の対応で型付きの式を作る。プロジェクトの対応表は `state == Pending` と `Phase::Pending` のような具体的な結び付けを担う。未対応のマクロや引数、`assume` や公平性を黙って落とさない。
-4. Core `.xry` に対する `xiryu conformance --export-contracts - delivery.xry` は遷移の事前・事後条件を調べる補助手段。今回の出力には LTL 式の一覧は含まれない。単純な列挙型の等値条件を扱う配送例では、全状態と操作の照合にも利用できる。複雑な効果への一般化は別途検証する。
-5. [主検査と補助検査](delivery.md#ai-または将来の生成器が書くテスト)を出力し、xiryu での仕様検査、Rust での遷移照合、Tokimori での全経路検査の結果を分ける。対応する操作列を戻せる場合、`xiryu trace check --domain state_machine` で反例が仕様上の経路かを判別する。仕様にない遷移を発見しても、Rust 実装での違反を取り消さない。
+1. Run `xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` to inspect the specification and the lowered output. For machine processing, read the `--json` result and the exit code. The verdict and the ability to generate tests are independent. If the specification itself has a counterexample, report it first and keep the test expectation as written.
+2. The proposed generator uses a pinned version of xiryu's declarative frontend to obtain the original declaration, `#: id:`, provenance, and formula. The integration API is unimplemented. The CLI's verdict JSON alone cannot recover the formula. The observed `.xry` output contained `always_eventually` and omitted the ID. Defer generation if the lowered output cannot be traced back to its source.
+3. Build typed formulas using the mapping below. The project's mapping supplies concrete associations such as `state == Pending` to `Phase::Pending`. Diagnose unsupported macros and arguments, and account explicitly for `assume` and fairness.
+4. On a Core `.xry` file, `xiryu conformance --export-contracts - delivery.xry` helps inspect transition preconditions and postconditions. The observed output contained no list of LTL formulas. For simple equality conditions over enums, as in the delivery example, it can also support comparison of all state-action pairs. Verify any generalization to complex effects separately.
+5. Emit the [main and supplementary checks](delivery.md#tests-from-the-specification). Report separately the xiryu specification verdicts, Rust transition comparisons, and Tokimori all-path checks. If the corresponding action sequence can be reconstructed, use `xiryu trace check --domain state_machine` to determine whether the counterexample is a path in the specification. A transition missing from the specification leaves the Rust implementation's violation in place.
 
-| state_machine の性質 | 展開後の Core | Rust の主検査 |
+| `state_machine` property | Lowered Core | Main Rust check |
 |---|---|---|
 | `never P` | `forbid P` | G ¬P |
 | `invariant P` | `forbid not (P)` | G P |
 | `inevitable Q` | `eventually Q` | F Q |
 | `leads_to P -> Q` | `always_eventually P -> Q` | G (P → F Q) |
 
-`mode bmc` や `mode ltl` は有界であり、同じ式を全経路で検査する場合も保証範囲を別に記す。`ltl_complete` は VERIFIED と出たときの Scope を参照する。VACUOUS や INCONCLUSIVE を成立と扱わない。到達性はテストを有効にする独立の観測であり、`inevitable` で代用しない。
+`mode bmc` and `mode ltl` are bounded. Report their assurance scope separately when checking the same formula over all paths. For `ltl_complete`, consult the `Scope` field when the result is `VERIFIED`. Treat `VACUOUS` and `INCONCLUSIVE` as distinct from a satisfied property. Reachability is a separate observation used to check test effectiveness. `inevitable` expresses a different check.
 
-### 再生成の完了条件
+### Completion criteria for regeneration
 
-- 手書きのモデルと生成関数を別モジュールに置く。生成器が書き換えるのは管理下の生成ファイルだけ。通常のテスト実行に生成器を組み込まない。
-- 入力宣言の全件について「生成済み」「手書きで対応」「保留」の内訳と対応先を出す。未対応の性質、未知のスキーマ、ID 欠落、対応の曖昧さは理由と元の位置を返す。保留が残る対象の生成を完全成功にしない。
-- 同一入力で再生成して差分がないこと、性質の変更・削除・追加が対応する差分になることを確認する。失敗時に前回のファイルを今回の検証結果として扱わない。
-- 生成物を Rust として型検査し、該当するテストが登録・実行されたことを照合する。正常版に加え、[二種類の故障](delivery.md#期待を変えずに感度を確かめる)で期待した違いが出ることを確かめる。
+- Keep the handwritten model and the generated functions in separate modules. The generator rewrites only the generated files it manages. Ordinary test runs are independent of the generator.
+- Report the status and corresponding artifact for every input declaration using generated, covered by hand, or deferred. For unsupported properties, unknown schemas, missing IDs, and ambiguous mappings, report the reason and original location. Mark the result incomplete whenever a declaration is deferred.
+- Confirm that identical inputs produce no diff on regeneration and that property changes, deletions, and additions produce the corresponding diffs. After a failed regeneration, treat any existing generated files as output from the previous run.
+- Type-check the generated Rust and confirm that the relevant tests are registered and executed. Along with the correct version, use the [two faults](delivery.md#checking-test-sensitivity) to confirm that the expected differences are observed.
 
-xiryu で別のドメインに対応するときも、まず同じ小さな例で時刻、経路量化、終端、前提の扱いが一致するかを調べる。対応できる範囲を増やすまで、未知の構文を実行可能なテストに自動変換しない。
+When adding support for another xiryu domain, start with the same small example. Check that the treatment of time, path quantification, termination, and assumptions agrees. Restrict automatic generation of executable tests to syntax whose semantics are already supported.

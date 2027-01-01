@@ -4,108 +4,108 @@ use std::hash::Hash;
 
 mod engine;
 
-/// 検査する有限状態モデル。
+/// A finite-state model to check.
 ///
-/// 初期状態は一つ以上とし、到達可能な状態数と各状態の後続数は有限。
-/// 同じ状態は同じ命題値と同じ操作・後続を持つ。
-/// 戻り値は安定した順序で列挙し、外部への副作用は探索中に実行しない。
+/// Provide at least one initial state. The reachable states and each state's successors must be finite.
+/// Equal states must have the same proposition values and the same actions and successors.
+/// Enumerate results in a stable order and avoid external side effects during search.
 pub trait Model {
-    /// 将来の選択や観測に影響する情報を含む状態。
+    /// A state containing the information that can affect future choices and observations.
     type State: Clone + Eq + Hash;
-    /// 結果の選択も含め、遷移の再生に必要な操作。
+    /// An action with enough information to replay the transition, including any choice of outcome.
     type Action: Clone;
-    /// 状態で真偽を観測する命題。
+    /// A proposition that can be evaluated in a state.
     type Atom: Clone + Eq + Hash;
 
-    /// 時刻 0 の初期状態をすべて返す。
+    /// Returns all initial states at time zero.
     fn initial(&self) -> Vec<Self::State>;
 
-    /// 許された操作とその結果をすべて返す。空なら終端を表す。
+    /// Returns every enabled action and its resulting state. An empty result marks a terminal state.
     fn successors(&self, s: &Self::State) -> Vec<(Self::Action, Self::State)>;
 
-    /// 状態で命題が真かを返す。観測できることはモデルの構築時に確かめる。
+    /// Returns whether the proposition holds in this state. Validate this observation when building the model.
     fn holds(&self, s: &Self::State, atom: &Self::Atom) -> bool;
 }
 
-/// 経路を構成する一手。
+/// A single step along a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<A> {
-    /// モデルが許した操作。
+    /// An action enabled by the model.
     Action(A),
-    /// 後続が空の状態でのみ補う自己ループ。
+    /// A self-loop added only at a state with no successors.
     Stutter,
 }
 
-/// 初期状態を含み、各手を再生できる有限経路。
+/// A finite path from an initial state whose steps can be replayed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path<S, A> {
-    /// 初期状態と各手の直後の状態。`states.len() == steps.len() + 1`。
+    /// The initial state and each subsequent state. The path satisfies `states.len() == steps.len() + 1`.
     pub states: Vec<S>,
-    /// 各状態から次の状態へ進める操作。
+    /// The steps connecting consecutive states.
     pub steps: Vec<Step<A>>,
 }
 
-/// 有限の導入部と、無限に繰り返す空でない周期。
+/// A finite prefix followed by a nonempty cycle that repeats indefinitely.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lasso<S, A> {
-    /// 周期を閉じる最後の一手とその到着状態を含む経路。
+    /// The path, including the final step that closes the cycle and its destination.
     pub path: Path<S, A>,
-    /// 周期の入口。`loop_start < path.steps.len()` で、末尾の状態と一致する状態の添字。
+    /// The cycle entry index. It is less than `path.steps.len()`, and its state equals the final state.
     pub loop_start: usize,
 }
 
-/// 無限経路に対する判定。
+/// The result of checking a property over infinite paths.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict<S, A> {
-    /// すべての初期状態からの全無限経路で性質が成立する。
+    /// The property holds on every infinite path from every initial state.
     Holds,
-    /// 性質に違反する再生可能な経路。
+    /// A replayable path that violates the property.
     Violated(Lasso<S, A>),
 }
 
-/// 探索予算の対象となる要素。
+/// A resource that can be limited during search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
-    /// モデル状態。
+    /// Model states.
     ModelStates,
-    /// Büchi オートマトンの状態。
+    /// Büchi automaton states.
     AutomatonStates,
-    /// 直積グラフの状態。
+    /// Product graph states.
     ProductStates,
-    /// 直積グラフの辺。
+    /// Product graph edges.
     ProductEdges,
 }
 
-/// 判定を完了できなかった理由。
+/// An error that prevented the check from completing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckError {
-    /// モデルが初期状態を返さなかった。
+    /// The model returned no initial states.
     EmptyInitial,
-    /// 新規要素を登録すると探索の上限を超える。
+    /// Registering another item would exceed a search limit.
     LimitExceeded {
-        /// 上限に達した要素の種別。
+        /// The resource that reached its limit.
         resource: Resource,
-        /// 指定された上限。
+        /// The configured limit.
         limit: usize,
     },
-    /// 反例を復元できなかった。
+    /// The counterexample could not be reconstructed.
     InvalidWitness,
 }
 
-/// 探索の要素数の上限。`None` は無制限で、既定ではすべて無制限。
+/// Search limits by resource. Each limit defaults to `None`, which means unlimited.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Limits {
-    /// モデル状態の上限。
+    /// Maximum number of model states.
     pub model_states: Option<usize>,
-    /// Büchi オートマトンの状態の上限。
+    /// Maximum number of Büchi automaton states.
     pub automaton_states: Option<usize>,
-    /// 直積グラフの状態の上限。
+    /// Maximum number of product graph states.
     pub product_states: Option<usize>,
-    /// 直積グラフの辺の上限。
+    /// Maximum number of product graph edges.
     pub product_edges: Option<usize>,
 }
 
-/// 命題型 `P` の線形時相論理式。メソッドは式を消費して合成する。
+/// A linear temporal logic formula over propositions of type `P`. Composition consumes its operands.
 #[derive(Debug, Clone)]
 pub struct Formula<P> {
     pub(crate) node: FormulaNode<P>,
@@ -128,7 +128,7 @@ pub(crate) enum FormulaNode<P> {
     Release(Box<Formula<P>>, Box<Formula<P>>),
 }
 
-/// モデルの状態で観測する一つの命題から式を作る。
+/// Builds a formula from one proposition observed in model states.
 pub fn atom<P>(p: P) -> Formula<P> {
     Formula {
         node: FormulaNode::Atom(p),
@@ -136,22 +136,22 @@ pub fn atom<P>(p: P) -> Formula<P> {
 }
 
 impl<P> Formula<P> {
-    /// 常に真の定数式。
+    /// The constant true formula.
     pub fn truth() -> Self {
         Self {
             node: FormulaNode::Truth,
         }
     }
 
-    /// 常に偽の定数式。
+    /// The constant false formula.
     pub fn falsity() -> Self {
         Self {
             node: FormulaNode::Falsity,
         }
     }
 
-    /// この式の否定。
-    // 他の式合成メソッドと同様に、トレイトをインポートせずに使えるようにする。
+    /// The negation of this formula.
+    // Keep this method available without a trait import, like the other formula builders.
     #[allow(clippy::should_implement_trait)]
     pub fn not(self) -> Self {
         Self {
@@ -159,63 +159,63 @@ impl<P> Formula<P> {
         }
     }
 
-    /// この式と右辺がともに成立する。
+    /// Both this formula and the right-hand formula hold.
     pub fn and(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::And(Box::new(self), Box::new(rhs)),
         }
     }
 
-    /// この式か右辺の少なくとも一方が成立する。
+    /// At least one of the two formulas holds.
     pub fn or(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::Or(Box::new(self), Box::new(rhs)),
         }
     }
 
-    /// この式が成立するとき右辺も成立する。
+    /// If this formula holds, the right-hand formula holds.
     pub fn implies(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::Implies(Box::new(self), Box::new(rhs)),
         }
     }
 
-    /// 次の時刻でこの式が成立する。
+    /// This formula holds at the next position.
     pub fn next(self) -> Self {
         Self {
             node: FormulaNode::Next(Box::new(self)),
         }
     }
 
-    /// 現在以降のどこかでこの式が成立する。
+    /// This formula holds at the current position or some later position.
     pub fn eventually(self) -> Self {
         Self {
             node: FormulaNode::Eventually(Box::new(self)),
         }
     }
 
-    /// 現在以降のすべての時刻でこの式が成立する。
+    /// This formula holds at the current position and every later position.
     pub fn globally(self) -> Self {
         Self {
             node: FormulaNode::Globally(Box::new(self)),
         }
     }
 
-    /// 右辺が現在以降のどこかで成立し、それより前はこの式が成立し続ける。
+    /// The right-hand formula eventually holds, and this formula holds at every earlier position from now.
     pub fn until(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::Until(Box::new(self), Box::new(rhs)),
         }
     }
 
-    /// 強い until が成立するか、この式が現在以降ずっと成立する。
+    /// Strong until holds, or this formula holds at every position from now on.
     pub fn weak_until(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::WeakUntil(Box::new(self), Box::new(rhs)),
         }
     }
 
-    /// 右辺がずっと成立するか、現在からこの式が成立する時刻まで右辺が成立する。その時刻も含む。
+    /// The right-hand formula holds forever or holds from now through a position where this formula holds.
     pub fn release(self, rhs: Self) -> Self {
         Self {
             node: FormulaNode::Release(Box::new(self), Box::new(rhs)),
@@ -223,9 +223,9 @@ impl<P> Formula<P> {
     }
 }
 
-/// 初期状態を時刻 0 として全無限経路を検査する。終端だけを自己ループで補う。
+/// Checks every infinite path, reading the initial state at time zero. Only terminal states get a self-loop.
 ///
-/// 暗黙の公平性はない。探索予算は無制限。判定不能の場合はエラーを返す。
+/// The search is unlimited, assumes no implicit fairness, and returns an error if it cannot decide.
 pub fn check<M: Model>(
     model: &M,
     property: &Formula<M::Atom>,
@@ -233,7 +233,7 @@ pub fn check<M: Model>(
     check_with_limits(model, property, Limits::default())
 }
 
-/// [`check`] と同じ判定を、指定の上限を超える新規要素の登録前に打ち切れるように行う。
+/// Runs [`check`] with limits, stopping before an insertion would exceed any configured limit.
 pub fn check_with_limits<M: Model>(
     model: &M,
     property: &Formula<M::Atom>,
@@ -244,14 +244,14 @@ pub fn check_with_limits<M: Model>(
 
 type SearchResult<M> = Result<Option<Path<<M as Model>::State, <M as Model>::Action>>, CheckError>;
 
-/// 初期状態も含めてモデルを幅優先探索し、命題が真になる状態への経路を返す。
+/// Finds a path to a state satisfying the proposition by breadth-first search from all initial states.
 ///
-/// 探索予算は無制限。探索を完了しても到達しなければ `Ok(None)` を返す。
+/// The search is unlimited. Returns `Ok(None)` if the completed search finds no matching state.
 pub fn find_state<M: Model>(model: &M, target: M::Atom) -> SearchResult<M> {
     find_state_with_limits(model, target, Limits::default())
 }
 
-/// モデル状態数の上限を指定する [`find_state`]。ほかの上限は適用しない。
+/// Runs [`find_state`] with a limit on model states. Other limits do not apply.
 pub fn find_state_with_limits<M: Model>(
     model: &M,
     target: M::Atom,

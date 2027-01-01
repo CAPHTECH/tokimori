@@ -1,64 +1,64 @@
-# Tokimori 設計書
+# Tokimori design
 
-**v0.1.0。有限状態モデルの到達性と LTL の検査を提供する。** Tokimori は、xiryu の形式記述に書かれた性質を Rust の `#[test]` として検査するライブラリ。導入と実行例は [Tokimori の README](../README.md) を参照。最初の利用者は、対象コードを読んでテストを書く開発者と AI エージェントを想定する。
+**Tokimori provides reachability and LTL checking for finite-state models.** Developers and AI agents can translate properties from xiryu specifications into Rust tests that call Tokimori. For setup and runnable examples, see the [Tokimori README](../README.md).
 
-例として「受け付けた配送はいつか完了する」を考える。成功する経路を一度実行するだけでは、再試行に入ると永久に完了しない実装を見逃す。Tokimori は許された入力から生じる全経路を検査し、違反があれば次のように操作と状態を返す。
+Consider the property “Every accepted delivery eventually completes.” Running a single successful path can miss an implementation that never completes once it starts retrying. Tokimori checks every path arising from the permitted inputs. When a property fails, it returns the actions and states as shown below.
 
 ```text
 REQ_DELIVERY_01 / delivery.dsl   G(Pending → F Done)
 Idle ──Submit──▶ Pending ──DeferOnce──▶ (Retrying ──Finish──▶ ↺)ω
 ```
 
-この例は [配送処理の設計例](delivery.md) にある故障版の期待結果。実装の操作を反復できる形で、有限の導入部と無限に反復する周期を示す。
+This is the expected result for the faulty version in the [delivery design example](delivery.md). It shows a finite prefix and an infinitely repeating cycle with enough information to replay the implementation's actions.
 
-## 読み方
+## Where to start
 
-| 目的 | 読む文書 |
+| Goal | Read |
 |---|---|
-| 開発に着手する・Rust の定量検査を実行する | [エージェントの手順](../AGENTS.md)・[開発ハーネス](development.md) |
-| AI に形式記述と既存の Rust コードを渡してテストを書かせる | [仕様からテストへの変換規則](spec-to-test.md) |
-| 入力仕様、対象コード、テスト、反例を一続きで見る | [配送処理の設計例](delivery.md) |
-| Rust の公開 API と Büchi オートマトンによる検査の設計を確認する | [モデル検査器の設計](checker.md#公開-api) |
-| 回帰試験のモデルと式を確認する | [検証計画](checker.md#検証計画) |
+| Start developing or run quantitative checks on the Rust code | [Agent instructions](../AGENTS.md) · [Development harness](development.md) |
+| Give an AI agent a formal specification and existing Rust code so it can write tests | [Rules for translating specifications into tests](spec-to-test.md) |
+| Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
+| Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |
+| Review the regression-test models and formulas | [Verification plan](checker.md#verification-plan) |
 
-## 何を保証するか
+## Guarantees
 
 ```text
-xiryu DSL ── 要求 ID・性質・前提 ──▶ Rust のテスト関数 ─┐
-                                                       ├─▶ tokimori ─▶ 判定と反例
-対象実装 ── 許す入力・状態の観測 ─▶ Model の実装 ──────┘
+xiryu DSL ── Requirement IDs, properties, assumptions ──▶ Rust test functions ─────┐
+                                                                                   ├─▶ tokimori ─▶ Verdicts and counterexamples
+Implementation ── Permitted inputs and state observations ──▶ Model implementation ┘
 ```
 
-性質は仕様から得る。遷移は検査対象から得る。たとえば仕様に「完了する」と書かれていても、テストが次の状態を直接 Done に設定してはいけない。対象の `apply` に `Finish` を渡し、その戻り値を観測する。この区別が、仕様をそのまま複製したモデルだけを検査する事故を防ぐ。
+Take the property from the specification and the transitions from the code under test. Even if the specification says “completes,” the test must call the implementation's `apply` function with `Finish` and observe its return value. Setting the next state directly to `Done` would check a model that merely duplicates the specification.
 
-| 検査対象 | 成立を主張できる範囲 |
+| What is checked | What the result covers |
 |---|---|
-| 実装の純粋な遷移関数を使った有限モデル | 宣言した初期状態・入力・観測の範囲内の全実行 |
-| 仕様や手書きの抽象モデル | そのモデルの全実行。実装との対応は別途確認が必要 |
-| 収集した有限ログ | 観測された区間だけ。初版の無限経路検査には渡さない |
+| A finite model using the implementation's pure transition function | Every execution within the declared initial states, inputs, and observations |
+| A specification model or a hand-written abstract model | Every execution of that model. Check its correspondence with the implementation separately. |
+| A collected finite log | Only the observed interval. Keep finite logs outside the initial release's infinite-path checker. |
 
-単一ライブラリの Cargo workspace とし、通常の `cargo test` から呼ぶ。[検査器の適合テスト](development.md#検査器の適合テスト)は独立評価器との一致や反例の再生を確認する。実行時に AI、仕様コンパイラ、外部ソルバを要求しない。非同期サービスや OS のスケジューラを自動で状態空間に変換する機能は含めない。並行性を扱うときは、選べる操作と実行順をモデルが列挙する。
+Tokimori is a single-library Cargo workspace and runs from an ordinary `cargo test` invocation. The checker's conformance tests compare its verdicts with an independent evaluator and replay the returned counterexamples. Tokimori runs without AI, a specification compiler, or an external solver. Automatic conversion of asynchronous services and OS schedulers into state spaces is outside the scope. To model concurrency, enumerate the available actions and execution orders in the model. [Checker conformance tests](development.md#checker-conformance-tests)
 
-## xiryu と Tokimori の役割
+## Roles of xiryu and Tokimori
 
-xiryu は宣言された状態機械に対して性質を検証する。Tokimori は同じ性質を実装の遷移関数に対して検査する。両者の判定を比較する前に、初期状態、各入力の効果、観測、停止と待機の対応を確認する。とくに xiryu の LTL 検査は有限の行き止まりを扱わない。Tokimori が終端を自己ループで補うため、意図した停止位置を仕様に明記し、想定外の停止を別に検出する。
+xiryu verifies properties against a declared state machine. Tokimori checks the same properties against the implementation's transition function. Before comparing verdicts, check that the initial states, the effects of each input, the observations, and the treatment of termination and waiting correspond. xiryu's LTL checker excludes finite runs that end in deadlock. Tokimori adds self-loops at terminal states, so explicitly identify intended stopping points in the specification and detect unintended stops separately.
 
-## 設計上の選択
+## Design choices
 
-- **Markdown を正本とする。** 式、コード、失敗例、判断理由を一緒にレビューできる。形式記述は元の言語とその処理系を使う。同じ意味を別の YAML に手入力する手順は設けない。
-- **Rust の型付き API を共通の出力先にする。** 人、AI、将来の生成器が同じ `Model` と `Formula` を使う。検査器は誰がテストを書いたかを知らなくてよい。最初の入力は [xiryu](https://caphtech.github.io/xiryu/ja/) の `state_machine` ドメインの `.dsl` とする。仕様の検証・変換時に xiryu を使い、Rust の検査器は独立して動作させる。
-- **成立とテストの有効性を別々に確かめる。** 要求が一度も発生しない場合も応答性は論理的に成立する。要求が起こり得ることを独立に試験する。
-- **失敗時には根拠を返す。** 反例、到達不能、探索の打ち切り、仕様の未対応箇所を区別する。失敗を消すために前提や期待値を変更しない。
+- **Use Markdown as the source of truth.** Review formulas, code, counterexamples, and design rationale together. Keep formal specifications in their original language and use its tooling. This workflow requires no manual duplication of the same semantics in YAML.
+- **Use the typed Rust API as the common output format.** People, AI agents, and future generators use the same `Model` and `Formula`. The checker works regardless of who wrote the test. The first input format is a `.dsl` file in xiryu's `state_machine` domain. Use xiryu to verify and translate specifications. The Rust checker runs independently. [xiryu](https://caphtech.github.io/xiryu/)
+- **Check the property and the test's effectiveness separately.** A response property holds even if no request ever occurs. Test independently that a request can occur.
+- **Return evidence when a check fails.** Report counterexamples, unreachable states, exhausted search budgets, and unsupported parts of the specification distinctly. Keep assumptions and expected results fixed when investigating a failure.
 
-## 実装順と完了条件
+## Implementation order and completion criteria
 
-BA は Büchi オートマトン、SCC は強連結成分を指す。
+BA stands for Büchi automaton and SCC stands for strongly connected component.
 
-| 順序 | 実装する範囲 | 次に進める条件 |
+| Stage | Scope | Completion criteria |
 |---|---|---|
-| 1 | 有限モデル、到達性、手書き BA との直積、SCC、反例 | 分岐・終端・複数初期状態を扱い、周期を閉じる操作まで再生できる |
-| 2 | 式の合成、正規化、タブロー、一般化 Büchi から BA への変換 | [独立評価と回帰試験](checker.md#検証計画)で 2,280 判定が一致し、入れ子と複数受理集合の試験も通る |
-| 3 | AI が書いた通常の Rust テストを使う | [配送例](delivery.md)の正常版が通り、故障版とトリガー消失を異なる理由で検出できる |
-| 4 | 将来の任意機能として形式記述から関数を生成 | 承認済みの対応表から同じテストを再生成でき、未対応・欠落・変更を検出できる |
+| 1 | Finite models, reachability, the product with a hand-written BA, SCCs, and counterexamples | Handle branching, terminal states, and multiple initial states. Replay the counterexample through the action that closes the cycle. |
+| 2 | Formula composition, normalization, tableau construction, and conversion from a generalized Büchi automaton to a BA | Match all 2,280 verdicts in the [independent evaluation and regression tests](checker.md#verification-plan). Pass tests for nested formulas and multiple acceptance sets. |
+| 3 | Use ordinary Rust tests written by AI | The correct version of the [delivery example](delivery.md) passes. The faulty version and the missing trigger are detected for different reasons. |
+| 4 | Generate functions from formal specifications as an optional future feature | Regenerate the same tests from an approved mapping and detect unsupported cases, omissions, and changes. |
 
-v0.1.0 は到達性と LTL の検査器を実装し、配送例と独立評価器の照合を適合テストで実行する。形式記述からの自動生成は将来の機能。配送例の設計時に確認した範囲は[設計例の検証記録](delivery.md#検証記録)に記す。
+v0.1.0 introduced reachability and LTL checking, including conformance tests for the delivery example and comparisons with the independent evaluator. v0.1.1 adds runnable examples and checks the documented delivery example against the current library and the xiryu specifications. Automatic test generation from formal specifications is a future feature. See the [verification record](delivery.md#verification-record) for current checks and the results from the design stage.

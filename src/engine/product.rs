@@ -125,7 +125,7 @@ impl<A: Clone> Product<A> {
                 limits.product_edges,
                 Resource::ProductEdges,
             )?;
-            // BFS の親は、直後に追加する辺を指す。同じ到着先を持つ別の操作も区別する。
+            // The BFS parent points to the edge added next. Distinct actions may reach the same destination.
             let edge = self.vertices[source].outgoing.len();
             let target =
                 self.register(model, automaton, Some(Backlink { source, edge }), limits)?;
@@ -210,7 +210,7 @@ impl<A: Clone> Product<A> {
     ) -> Result<Lasso<S, A>, CheckError> {
         let (root, mut edges) = backtrack(anchor, |id| self.vertices[id].parent);
         let loop_start = edges.len();
-        // 導入部と周期は同じ積頂点でつなぎ、最後にモデル状態へ射影する。
+        // Join the prefix and cycle at the same product vertex before projecting to model states.
         edges.extend(self.cycle(anchor, components)?);
 
         let mut current = root;

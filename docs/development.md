@@ -1,58 +1,64 @@
-# 開発ハーネス
+# Development harness
 
-[エージェントの作業手順](../AGENTS.md) · [設計](README.md) · [検査スクリプト](../tools/harness.py)
+[Repository instructions](../AGENTS.md) · [Design](README.md) · [Harness script](../tools/harness.py)
 
-リポジトリのルートから実行する。Python 標準ライブラリで Cargo、Clippy、LLVM、Rust の構文解析器、xiryu を呼び出す。Rust の製品コードに開発ツールの依存は追加しない。
+Run the commands from the repository root. The harness uses the Python standard library to invoke Cargo, Clippy, LLVM, a Rust syntax analyzer, and xiryu. These development tools are separate from the Rust library's runtime dependencies.
 
-## BoDD の進め方
+## BoDD workflow
 
-検査器の Phase A では単一パッケージの Cargo workspace に [公開契約と式の構築](../src/lib.rs) を置き、適合テストを確定した。Phase B で [`src/engine/`](../src/engine/) に探索を実装した。[BoDD マニフェスト](../bodd.toml)では公開契約、[適合テストと起動部](../tests/conformance.rs)、仕様と Cargo の構成を固定範囲とし、`src/engine/` だけを置き換え対象とする。
+Phase A established the [public contract and formula builders](../src/lib.rs) in a single-package Cargo workspace and settled the conformance tests. Phase B implemented the searches in [`src/engine/`](../src/engine/). The [BoDD manifest](../bodd.toml) fixes the public contract, the [conformance tests and runner](../tests/conformance.rs), the specification, and the Cargo configuration. Only `src/engine/` is replaceable.
 
-1. **Phase A — 境界と適合テストを決める。** 未決事項は `[Q1]`、`[Q2]` のように明示する。型、エラー、`trait`、必要な副作用の窓口と、状態・副作用・操作順をどこで観測するかを決める。適合テストは実装から独立させ、期待値を要求や不変条件で根拠づける。テスト起動部を用意し、実装は空のスタブにとどめる。未決事項を解消し、適合テストの未実装箇所がなくなったら、固定するパス、変更対象の実装パス、基準コミットを確定する。
-2. **Phase B — 固定した境界に対して実装する。** 別の作業コンテキストで、境界、適合テスト、起動部を固定したまま対象実装だけを書く。基準コミットからの差分と未追跡ファイルを調べ、変更が対象実装に収まることを確認する。Phase A で用意した起動部で対象の適合テストを実行し、対象が 1 件以上で、実行漏れや無視がなく全件成功したことを結果で確認する。あわせて `python3 tools/harness.py rust` の成功を確認する。
-3. **Phase C — 必要に応じて接続を検証する。** 検証済みの実装を呼び出し側に接続し、統合テストで境界をまたぐ振る舞いを確認する。
+1. **Phase A — Define the boundary and conformance tests.** Mark open questions as `[Q1]`, `[Q2]`, and so on. Define types, errors, traits, and any side-effect boundaries. Specify where to observe state, effects, and action order. Ground expected results in requirements or invariants and keep the conformance tests independent of the implementation. Provide a test runner and leave implementation stubs empty. Resolve all open questions and complete the conformance tests before recording the fixed paths, implementation paths, and baseline commit.
+2. **Phase B — Implement against the fixed boundary.** Use a separate working context and change only the implementation paths. Check the diff against the baseline and inspect untracked files to verify scope. Run the Phase A test runner and verify that the target suite contains at least one test and that every target test ran and passed. Also verify that `python3 tools/harness.py rust` passes.
+3. **Phase C — Verify integration as needed.** Connect the verified implementation to its callers and check cross-boundary behavior with integration tests.
 
-仕様の不足や矛盾は `SPEC_GAP`、適合テストの欠陥は `TEST_GAP` として Phase A に戻す。依存ツールの不足などの環境障害は `ENV_ERROR` として扱う。Stop フックの `all` は通常の検査を実行する。境界が固定されていることと対象の適合テストの成功件数は Phase B で別途確認する。
+Send specification gaps or contradictions (`SPEC_GAP`) and conformance test defects (`TEST_GAP`) back to Phase A. Report environment problems, such as missing tools, as `ENV_ERROR`. The Stop hook runs the regular `all` checks. In Phase B, verify the fixed boundary and target test counts separately.
 
-たとえば検査器では、[意味論](checker.md#意味論)に沿って初期状態のラベルを読み、[反例を再生する契約](checker.md#反例を再生する)に沿って周期を閉じる最後の操作まで再生できることを適合テストにする。探索アルゴリズムは実装側に置く。xiryu の要求 ID と宣言は、[仕様からテストへの変換規則](spec-to-test.md)に沿って Rust のテスト関数と観測先に結び付ける。
+For the checker, conformance tests read the initial state labels according to the [semantics](checker.md#semantics) and [replay counterexamples](checker.md#replaying-counterexamples) through the final action that closes the cycle. Search algorithms belong in the implementation. Link xiryu requirement IDs and declarations to Rust test functions and observation points using the [conversion rules](spec-to-test.md).
 
-## 検査器の適合テスト
+## Checker conformance tests
 
-`cargo test --test conformance` で、独立評価器との照合、反例の再生、探索上限、配送例などの適合テストを実行する。通常の `cargo test` には検査器の単体テスト、適合テスト、[利用例](../README.md)の doctest が含まれる。Stop フックは `python3 tools/harness.py all` でこれらと配送例の仕様検査を実行する。
+`cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
-Phase A では、探索を呼ばずに独立評価器を単独で実行し、適合テストのコンパイルを次のコマンドで確認した。
+In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
 ```sh
 cargo test --test conformance oracle::
 cargo test --workspace --no-run
 ```
 
-## コマンド
+## Commands
 
-| 目的 | コマンド |
+| Goal | Command |
 |---|---|
-| 変更中の短い確認 | `python3 tools/harness.py --quick` |
-| 配送例と Rust 本体を検査 | `python3 tools/harness.py` |
-| Rust 本体だけを検査 | `python3 tools/harness.py rust` |
-| 配送例だけを検査 | `python3 tools/harness.py example` |
-| ハーネスの回帰試験 | `python3 -B tools/test_harness.py -v` |
-| Stop フックの回帰試験 | `python3 -B tools/test_stop_hook.py -v` |
+| Run a quick check while editing | `python3 tools/harness.py --quick` |
+| Check the delivery example and Rust library | `python3 tools/harness.py` |
+| Check only the Rust library | `python3 tools/harness.py rust` |
+| Check only the delivery example | `python3 tools/harness.py example` |
+| Run harness regression tests | `python3 -B tools/test_harness.py -v` |
+| Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
 
-引数なしは `all`。各対象に `--quick` を指定すると複雑度とカバレッジの計測を省く。結果は標準出力に JSON、失敗の説明は標準エラーにも出す。保存する場合は `target/` など追跡対象外の場所に置く。
+The default scope is `all`. With any scope, `--quick` skips complexity and coverage measurement. The harness emits JSON on stdout and also writes failure details to stderr. Save reports in an ignored directory such as `target/`.
 
-**まず `scope` と `metrics_target` を読む。** 現在の `all` は配送例の通常検査と本体の詳細検査を選び、測定対象は `crate`。数値は合算しない。ルートに Cargo.toml と src/ がない設計段階では、`all` の `crate.status` は `not_implemented` で、測定対象は `example`。ルートに src/ があるのに Cargo.toml がなければエラーにする。本体の合否を求める自動処理では `rust` を指定する。
+**Read `scope` and `metrics_target` first.** With the library present, `all` runs the regular delivery checks and detailed library checks. It reports metrics for `crate` separately from the delivery results. In the design-only layout, with neither a root Cargo.toml nor src/, `all` reports `crate.status` as `not_implemented` and measures `example`. A root src/ without Cargo.toml is an error. Use `rust` when automation needs the library result specifically.
 
-## Codex のターン終了時に自動検査する
+## CI and detailed local checks
 
-[プロジェクトの Stop 設定](../.codex/hooks.json)を使うには、Codex でこのプロジェクトを信頼する。フックを初めて使うときと設定が変わったときは、`/hooks` でコマンドを確認して信頼する。詳しくは [Codex のフック](https://learn.chatgpt.com/docs/hooks)を参照。
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, Clippy, tests and doctests, both runnable examples, rustdoc, and the Cargo package build. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement.
 
-変更の有無にかかわらず、プロジェクトで作業する Codex の親ターンの終了時に `python3 tools/harness.py all` を実行する。設定するフックはプロジェクトの `Stop`。サブエージェントの終了や Git の操作をトリガーにはしない。
+To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 
-フックは最新の実行の標準出力を `target/harness/last.json` に保存する。失敗時はターンの終了を一度止める。レポートを確認し、リポジトリのルートで `python3 tools/harness.py all` を手動で再実行する。解消できない場合は失敗の内容を報告する。フックが終了を止めたあとの再入時は、自動検査を省く。手動実行の結果は標準出力に出て、フックのレポートは更新されない。
+## Codex Stop hook
 
-## 準備
+Trust the project in Codex before using the [project Stop hook](../.codex/hooks.json). Review and trust the command in `/hooks` on first use and after configuration changes. See the [Codex hook documentation](https://learn.chatgpt.com/docs/hooks).
 
-動作確認環境は Python 3.13、Rust 1.99.1、xiryu 0.15.0。Python は 3.10 以上を想定する。配送例には [xiryu](https://caphtech.github.io/xiryu/ja/) と組み込みの `state_machine` が必要。Rust 本体のみの検査では xiryu を起動しない。
+The project-level `Stop` event runs `python3 tools/harness.py all` at the end of each parent Codex turn, including turns with no changes. Subagent exits and Git operations do not trigger it.
+
+The hook saves stdout from the latest hook run to `target/harness/last.json`. On failure it blocks the end of the turn once. Review the report, then rerun `python3 tools/harness.py all` from the repository root. Report the failure if it persists. The hook skips the re-entry after a block. Manual runs write directly to stdout and leave the hook report intact.
+
+## Setup
+
+The verified environment uses Python 3.13, Rust 1.99.1, and xiryu 0.15.0. The harness expects Python 3.10 or later. The `example` and `all` harness scopes use [xiryu](https://caphtech.github.io/xiryu/) and its built-in `state_machine` domain to check the delivery specification and traces. The runnable examples use Cargo alone.
 
 ```sh
 rustup component add rustfmt clippy
@@ -60,7 +66,7 @@ xiryu --version
 python3 tools/harness.py example --quick
 ```
 
-詳細検査では次のツールも使う。導入済みなら再インストールは不要。解析器は `target/harness/tools/bin/` を優先し、次に PATH を探す。ローカルに入れた解析器は `cargo clean` で消えるため、別途 PATH にあるものも利用できる。
+Detailed checks also require the tools below. Use existing installations if available. The harness looks for the syntax analyzer in `target/harness/tools/bin/` before searching PATH. `cargo clean` removes the local copy, so a copy on PATH remains useful.
 
 ```sh
 rustup component add llvm-tools-preview
@@ -69,27 +75,29 @@ cargo install --locked --version 0.0.25 --root target/harness/tools --debug rust
 python3 tools/harness.py example
 ```
 
-ハーネス自身がツールを自動インストールすることはない。Cargo が実行時に作成するビルド成果物と一時ファイルの書き込みには権限が必要。
+The harness does not install tools. Cargo needs write access for build artifacts and temporary files.
 
-## 検査の流れ
+## How the checks run
 
-### 配送例
+### Delivery example
 
-[配送例](delivery.md)の DSL、反例 JSON、Rust の `apply` と独立した遷移テストを読み取り、一時ディレクトリで次の検査を行う。コードブロックの欠落や重複は失敗にする。設計中の API をモックして時相論理テストの成功を作らない。
+The `all` and `example` scopes extract the DSL, example counterexample JSON, Rust transition function, and independent transition test from the [delivery example](delivery.md) and run them in a temporary directory. Missing or duplicate required code blocks fail the check. The independent Rust test compares all 4 states × 3 actions with the expected table reviewed against the specification.
 
-| xiryu の対象 | 期待する判定 | 終了コード |
+With the Tokimori crate present, both scopes also build the four Rust code blocks together against the local crate and require all four documented tests to pass. The harness changes the retry transition in a temporary copy of the documented Rust code, obtains a counterexample from Tokimori, and maps its states, actions, and cycle entry to the xiryu trace format. It verifies both the documented trace and the mapped counterexample against the original and retry specifications. These checks also run with `--quick`. A design-only checkout runs the independent transition test and the documented trace checks.
+
+| xiryu input | Expected result | Exit code |
 |---|---|---:|
-| 正常仕様の `ltl_complete` | VERIFIED | 0 |
-| 再試行が続くようにしたコピー | VIOLATION | 1 |
-| 受付操作を取り除いたコピー | VACUOUS | 3 |
-| 正常仕様に再試行の反例を入力 | INVALID_TRACE、3 手目 | 5 |
-| 再試行版に同じ反例を入力 | PROPERTY_VIOLATED | 1 |
+| Normal specification in `ltl_complete` mode | VERIFIED | 0 |
+| Copy with indefinite retries | VIOLATION | 1 |
+| Copy without the submit action | VACUOUS | 3 |
+| Documented or Tokimori-generated retry trace against the normal specification | INVALID_TRACE at step 3 | 5 |
+| Same trace against the retry variant | PROPERTY_VIOLATED | 1 |
 
-故障例は判定と終了コードの両方が一致して初めて検査成功。VACUOUS は故障版で検出すべき検査不能の状態を表す。正常仕様では許さない。仕様検査と Rust の遷移表テストを個別に実行する。後者は仕様から人が確認した期待表に対し、4 状態 × 3 操作を **1 件の Rust テスト** で照合する。仕様と対応表の自動同期は行わない。
+Each case passes only when both its result and exit code match. VACUOUS means the property was not evaluated and is expected only when the submit action is missing. The specification and action mapping are synchronized manually. When the crate is present, the report includes the four-test result under `delivery_integration.tests`, the translated trace under `delivery_integration.counterexample`, and its two xiryu results under `delivery_integration.trace_checks`.
 
 ### Rust
 
-対象の Cargo ルートで次を順に実行する。途中で失敗したら停止する。
+The harness runs these commands at the target Cargo root, in order, and stops at the first failure.
 
 ```sh
 cargo fmt --all -- --check
@@ -97,30 +105,30 @@ cargo clippy --workspace --all-features --all-targets -- -D warnings
 cargo test --workspace --all-features
 ```
 
-テスト数は標準 libtest の要約を集計し、成功 0 件、全件無視、集計不能を合格にしない。通常の cargo test が実行する doctest も件数に含む。特定テストの実行は名前指定の結果でも確認する。feature が排他的になった場合は組み合わせ別に検査する設計へ見直す。
+The harness totals the standard libtest summaries. Zero successful tests, an entirely ignored suite, or unavailable counts fail the check. The count includes doctests run by `cargo test`. To verify a specific test ran, also inspect the output of a test selected by name. If features become mutually exclusive, revisit the feature combinations used for testing.
 
-詳細検査はさらに `cargo metadata --no-deps` で対象を特定し、rust-code-analysis-cli と `cargo llvm-cov --workspace --all-features --json --summary-only` を実行する。後者は計測用のビルドとテストを別途行う。
+Detailed checks use `cargo metadata --no-deps` to find the target and run rust-code-analysis-cli and `cargo llvm-cov --workspace --all-features --json --summary-only`. The coverage command builds and runs the tests separately with instrumentation.
 
-## 定量値の意味
+## Metrics
 
-| 出力 | 何を数えるか |
+| Output | What it measures |
 |---|---|
-| `tests.passed / ignored / filtered` | テスト実行ごとの件数を合算。検査した状態数とは別 |
-| `complexity.files / physical_lines / functions` | ソースファイル数、解析器の PLOC の合計、解析器が function と分類した箇所の数 |
-| `complexity.max.lines` | 開始行と終了行を含む最長の関数。場所と名前を併記 |
-| `complexity.max.cyclomatic` | 関数ごとに解析器が算出した循環的複雑度の最大値。分岐の多い箇所を特定する |
-| `complexity.max.cognitive` | 関数ごとの認知的複雑度の最大値。条件や入れ子の見直しに使う |
-| `coverage.lines / functions / regions` | LLVM が記録した実行済み数、対象数、割合。ファイルごとの率を平均せず、分子と分母を合算 |
-| `coverage.unreported` | ソースにあるが LLVM のレポートに現れなかったファイル。分母に含まれないため個別に確認 |
+| `tests.passed / ignored / filtered` | Test counts summed across runs. These are separate from the number of model states checked. |
+| `complexity.files / physical_lines / functions` | Source file count, total physical lines (PLOC), and the number of items the analyzer classifies as functions. |
+| `complexity.max.lines` | Length, location, and name of the longest function, including its start and end lines. |
+| `complexity.max.cyclomatic` | Highest per-function cyclomatic complexity, which helps locate branching. |
+| `complexity.max.cognitive` | Highest per-function cognitive complexity, which helps locate conditions and nesting. |
+| `coverage.lines / functions / regions` | LLVM counts of covered and total items and their ratio. Numerators and denominators are summed across files. |
+| `coverage.unreported` | Source files absent from the LLVM report. They are outside the denominator and need separate review. |
 
-対象は workspace メンバーの `src/**/*.rs`。別ディレクトリの tests/、examples/、build.rs は含めない。src/ 内のテストや条件付きコードは構文解析の対象で、LLVM の分母とは異なる。構文解析はマクロ展開前であり、LLVM の領域カバレッジは分岐網羅率ではない。LLVM の対象数が 0 なら失敗。未報告のファイルがある場合、表示された率をコード全体の網羅率として扱わない。
+The scope is `src/**/*.rs` in workspace members, excluding separate tests/, examples/, and build.rs. Syntax analysis includes tests and conditional code inside src/ and runs before macro expansion. LLVM may use a different denominator, and region coverage is not branch coverage. A zero LLVM denominator fails the check. Interpret reported percentages using their denominators and the list of unreported files.
 
-### 閾値を指定する例
+### Example thresholds
 
 ```sh
 python3 tools/harness.py example --min-lines 100 --max-cyclomatic 6 --max-cognitive 1
 ```
 
-これは配送例で境界値を試すコマンド。プロジェクト共通の数値基準は未設定。指定した項目はそれぞれ個別に判定し、下限・上限ちょうどは許す。`--quick` と閾値の併用は拒否する。実装の着手前後で同じ対象・条件の測定を比較し、複雑度の増加や未実行の分岐が要求にどのように影響するかを調べる。
+This command tests threshold boundaries on the delivery example. The project has no shared numeric thresholds. Each specified threshold is evaluated independently, and equality passes. Thresholds cannot be used with `--quick`. When comparing before and after, match the target and measurement conditions, then review how added complexity or uncovered branches affect the requirement.
 
-終了コード 0 は選択した検査がすべて成功、1 は検査失敗または外部コマンドの予期しない終了、2 は引数・実行環境・出力形式などのエラー。xiryu の終了コードと区別する。JSON の `status` だけで本体実装の有無や [2,280 件の独立評価](checker.md#検証計画) の実施状況は判定できない。
+The harness returns 0 when all selected checks pass, 1 for a failed check or an unexpected subprocess exit, and 2 for errors such as invalid arguments, environment problems, or malformed output. These are separate from xiryu's exit codes. JSON `status` alone does not establish whether the library exists or whether the [2,280 independent evaluations](checker.md#verification-plan) ran.

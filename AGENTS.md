@@ -1,31 +1,33 @@
-# Tokimori の開発
+# Developing Tokimori
 
-最初に `git status --short` と [設計の入口](docs/README.md) を確認する。依頼の対象と既存の変更を分け、作業中の変更を上書きしない。環境の準備、検査コマンド、数値の読み方は [開発ハーネス](docs/development.md) にある。
+Start with `git status --short` and the [design overview](docs/README.md). Identify the changes relevant to the request and preserve work already in progress. See the [development harness](docs/development.md) for setup, commands, and metrics.
 
-## 変更の進め方
+Write repository documentation, comments, example output, and diagnostics in English by default.
 
-Tokimori は境界駆動開発（Boundary-Driven Development、BoDD）を採用する。仕様と適合テストを先に確定し、実装から分離する。[BoDD の進め方](docs/development.md#bodd-の進め方)を踏まえ、以下の手順で変更を進める。
+## Workflow
 
-1. **契約を決める。** 保つ振る舞い、意図的に変える振る舞い、前提、観測対象を短く記す。仕様に関わるときは xiryu の要求 ID、宣言、Rust の対応箇所を結ぶ。前提の追加や期待値の変更を実装の都合で決めない。
-2. **影響を調べる。** まず codegraphen の overview、search、context、impact または diff-impact を使う。未解決の呼び出し、未索引の Markdown 内のコード、外部コマンドとの境界は対象箇所も直接確認する。
-3. **失敗を再現する。** 不具合なら最小の違反例で修正前の失敗を確認する。新しい性質なら成立例と違反例を用意する。確認済みの実装を正解データの唯一の生成元にしない。
-4. **変更を検証する。** 反復中は対象のテストと `python3 tools/harness.py --quick` を使う。完了前に変更範囲に応じて下表の検査を行う。失敗や未実施が残る場合は原因と範囲を示す。
-5. **差分を確認する。** `git diff --check`、`git diff --cached --check`、`git status --short` を確認する。生成した測定結果や一時ファイルをコミットに含めない。
+Tokimori uses Boundary-Driven Development (BoDD). Settle the specification and conformance tests first, keeping them separate from the implementation. Follow the [BoDD workflow](docs/development.md#bodd-workflow).
 
-| 変更 | 完了前の検査 |
+1. **Define the contract.** Briefly record preserved behavior, intentional changes, assumptions, and observations. For specification changes, link xiryu requirement IDs and declarations to the corresponding Rust code. Let requirements determine assumptions and expected results.
+2. **Check the impact.** Start with codegraphen overview, search, context, and impact or diff-impact. Inspect unresolved calls, code in unindexed Markdown, and external command boundaries directly.
+3. **Reproduce the failure.** For a bug, confirm the smallest violating case fails before the fix. For a new property, prepare examples that satisfy and violate it. Use an independent basis for expected results.
+4. **Verify the change.** During iteration, run the relevant tests and `python3 tools/harness.py --quick`. Before finishing, run the checks below that match the changes. Report the cause and scope of failed or skipped checks.
+5. **Review the diff.** Run `git diff --check`, `git diff --cached --check`, and `git status --short`. Keep generated measurement reports and temporary files out of commits.
+
+| Change | Checks before completion |
 |---|---|
-| Rust 本体 | `python3 tools/harness.py rust`。仕様や配送例も関係する場合は `python3 tools/harness.py all` で両方を実行 |
-| 配送例・xiryu との対応 | `python3 tools/harness.py example`。宣言、許された操作、終端、観測位置、反例の対応を [変換規則](docs/spec-to-test.md) と照合 |
-| ハーネス自身 | `python3 -B tools/test_harness.py -v`、`python3 -B tools/test_stop_hook.py -v`、`python3 tools/harness.py all` |
-| 説明のみ | 参照先とコマンド、変更した例の整合性を確認 |
+| Rust library | Run `python3 tools/harness.py rust`. If the changes also affect the specification or delivery example, run `python3 tools/harness.py all`. |
+| Delivery example or xiryu mapping | Run `python3 tools/harness.py example`. Check declarations, permitted actions, termination, observation points, and counterexample mappings against the [conversion rules](docs/spec-to-test.md). |
+| Harness | Run `python3 -B tools/test_harness.py -v`, `python3 -B tools/test_stop_hook.py -v`, and `python3 tools/harness.py all`. |
+| Documentation only | Check links, commands, and the consistency of changed examples. |
 
-## 検査器を変更するとき
+## Checker changes
 
-- [検査器の契約](docs/checker.md) に従う。初期状態のラベルを読む。直積の訪問済みキーには受理集合の番号を含む BA 状態も入れる。モデルの終端、式の矛盾、探索予算の超過を区別する。
-- 性質の根拠は仕様から取り、実装モデルの遷移は対象コードから得る。到達性、全経路での成立、単一のトレースの適合を分けて報告する。
-- 反例は初期状態から周期を閉じる最後の操作まで再生する。式変換の変更では [228 モデル × 10 式](docs/checker.md#検証計画) の独立評価との一致を確認する。[検査手順](docs/development.md#検査器の適合テスト)に従い、独立評価器と検査器の適合テストを実行する。配送例の合格を代用しない。
-- 想定外の失敗を消すために、前提・公平性を足す、枝を落とす、検査を無効化する、閾値を緩めることはしない。数値のためだけに関数を分割しない。
+- Follow the [checker contract](docs/checker.md). Read the initial state's labels. Include the Büchi automaton state and its acceptance set index in the product's visited key. Distinguish model termination, formula contradiction, and exhausted search budgets.
+- Derive properties from the specification and model transitions from the code under test. Report reachability, validity on all paths, and conformance of a single trace separately.
+- Replay counterexamples from the initial state through the final action that closes the cycle. For changes to formula translation, verify agreement with the independent evaluator on [228 models × 10 formulas](docs/checker.md#verification-plan). Run the evaluator and the checker conformance tests as described in the [test instructions](docs/development.md#checker-conformance-tests). The delivery example alone cannot cover those checks.
+- Preserve assumptions, fairness, branches, checks, and thresholds when diagnosing unexpected failures. Do not split functions solely to improve a metric.
 
-## 引き渡し
+## Handoff
 
-変更とその根拠、実行コマンド、対象、結果、未確認事項を簡潔に報告する。Rust の測定では `metrics_target`、テスト成功数と無視数、カバレッジの分子・分母、複雑度の最大値と箇所を含める。前後を比較するときは対象、ツール、feature、分母が揃っているかを確かめる。xiryu の判定はモード、前提、対象外を付記する。
+Briefly report the changes and rationale, commands, scope, results, and remaining checks. For Rust measurements, include `metrics_target`, passed and ignored test counts, coverage numerators and denominators, and the location and value of the highest complexity. When comparing runs, verify that the targets, tools, features, and denominators match. For xiryu, report the mode, assumptions, and exclusions.

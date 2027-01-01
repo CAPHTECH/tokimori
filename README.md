@@ -1,17 +1,28 @@
 # Tokimori
 
-有限状態モデルの到達性と線形時相論理（LTL）を、Rust のテストで検査するライブラリです。対象の遷移と状態の観測を `Model` で与え、`check` に性質を渡します。`check` は性質の否定から Büchi オートマトンを作り、モデルとの直積で受理周期を探します。依存ライブラリはありません。
+Tokimori checks reachability and linear temporal logic (LTL) properties of finite-state models in Rust tests. It has no external dependencies.
 
-## 導入
+Implement `Model` to expose transitions and state predicates. Given a property, `check` builds a Büchi automaton for its negation and searches the product with the model for an accepting cycle.
 
-Tokimori のチェックアウトをテスト対象プロジェクトの隣に置き、対象の `Cargo.toml` に追加します。
+[Project website](https://caphtech.github.io/tokimori/)
+
+## Use it in your tests
+
+Add Tokimori as a crates.io development dependency in your project's `Cargo.toml`.
+
+```toml
+[dev-dependencies]
+tokimori = "0.1.1"
+```
+
+If you have a Tokimori checkout alongside your Rust project, you can use a local path.
 
 ```toml
 [dev-dependencies]
 tokimori = { path = "../tokimori" }
 ```
 
-以下は、受付済みの処理がいずれ完了することと、受付済みの状態に到達できることを検査します。自分のプロジェクトでは `tests/response.rs` に置き、`fn main()` を `#[test] fn response()` に置き換えて `cargo test` で実行します。
+The following example checks that every pending job eventually completes and that the pending state can be reached. To use it in your project, put it in `tests/response.rs`, replace `fn main()` with `#[test] fn response()`, and run `cargo test`.
 
 ```rust
 use tokimori::{atom, check, find_state, Model, Verdict};
@@ -52,29 +63,52 @@ fn main() {
 
     assert_eq!(check(&Job, &response), Ok(Verdict::Holds));
     let path = find_state(&Job, Phase::Pending)
-        .expect("到達性の探索を完了する")
-        .expect("受付済みの状態に到達できる");
+        .expect("finish the reachability search")
+        .expect("the pending state should be reachable");
     assert_eq!(path.states, vec![Phase::Pending]);
 }
 ```
 
-## 判定の読み方
+## Read the results
 
-- `check` はすべての初期状態からの全無限経路で性質を検査します。`Ok(Verdict::Holds)` は成立、`Ok(Verdict::Violated(lasso))` は反例あり、`Err(CheckError)` は未判定です。
-- 反例には初期状態から周期を閉じる最後の一手までが入ります。`lasso.loop_start` は周期の入口の状態と手の添字で、`lasso.path.steps[lasso.loop_start..]` が繰り返す部分です。後続のない状態でだけ `Step::Stutter` を補い、同じ状態を観測し続けます。
-- `find_state` は命題が真になる状態への有限経路をモデル単体で探します。`Ok(None)` は探索完了後の到達不能です。応答性は前件が一度も真にならなくても成立するため、必要なら前件の到達性を別に検査します。
-- `check_with_limits` は `Limits` でモデル状態、オートマトン状態、直積の状態と辺に上限を設定できます。`find_state_with_limits` はモデル状態の上限だけを使います。既定は無制限で、上限超過は `CheckError::LimitExceeded` です。
+- `check` checks the property on every infinite path from every initial state. `Ok(Verdict::Holds)` means it holds, `Ok(Verdict::Violated(lasso))` gives a counterexample, and `Err(_)` means the checker could not decide.
+- A counterexample includes the initial state and the final step that closes the cycle. `lasso.loop_start` gives the cycle entry. The steps at `lasso.path.steps[lasso.loop_start..]` repeat. At states with no successors, `Step::Stutter` repeats the same observation.
+- `find_state` searches the model for a finite path to a state where a proposition holds. `Ok(None)` means the completed search found no matching state. A response property can hold vacuously if its trigger never occurs, so check trigger reachability separately when required.
+- With `check_with_limits`, you can cap model states, automaton states, product states, and product edges. `find_state_with_limits` applies only the model state limit. Limits default to unlimited. Exceeding a configured limit returns `CheckError::LimitExceeded`.
 
-モデルには一つ以上の初期状態と有限個の到達可能な状態を与えます。暗黙の公平性はなく、非終端での無操作待機もモデルに明示した場合だけ探索します。探索の費用は到達可能な状態空間に依存し、式からのオートマトン構成は式の大きさに対して最悪指数的です。
+Provide at least one initial state and a finite set of reachable states. Tokimori assumes no implicit fairness. Waiting at a nonterminal state requires an explicit transition. Search cost depends on the reachable state space, and building the automaton can take exponential time in the size of the formula.
 
-## xiryu と配送例
+## Try the examples
 
-xiryu は形式仕様を宣言した状態機械上で検査します。Tokimori では要求を Rust の式に対応づけ、対象コードの遷移と観測を使って検査します。仕様と Rust を照合するときは、初期状態、許される操作、終端の扱いを揃えます。xiryu は Tokimori の実行時依存ではありません。
+Run both examples with Cargo from a source checkout.
 
-このリポジトリのルートから、配送例の正常版、再試行の故障版、受付できない版を検査できます。
+```sh
+git clone https://github.com/CAPHTECH/tokimori.git
+cd tokimori
+cargo run --example delivery
+cargo run --example mutual_exclusion
+```
+
+- The delivery example distinguishes success, a violation caused by indefinite retries, and vacuous truth when the system cannot accept a job.
+- The mutual exclusion example confirms that two processes never hold the lock at the same time. It also finds a counterexample in which A repeatedly acquires the lock while B keeps waiting.
+
+Counterexamples list states and actions in order. `↩ [n]` means the steps repeat from position `n`.
+
+## Specifications with xiryu
+
+[xiryu](https://caphtech.github.io/xiryu/) checks a formal specification against its declared state machine. With Tokimori, you express the corresponding property in Rust and check the transitions and observations of the code under test. When comparing the two, align the initial states, enabled actions, and treatment of termination. Tokimori does not require xiryu at runtime.
+
+From the repository root, run the Rust conformance test to check the three delivery variants. Use the development harness to check the documented Rust tests and compare the returned retry counterexample with the xiryu specifications.
 
 ```sh
 cargo test --test conformance delivery::
 ```
 
-リポジトリの `docs/delivery.md` に形式仕様・Rust の遷移・反例、`docs/spec-to-test.md` に仕様からテストへの対応、`docs/checker.md` に検査器の契約があります。xiryu を含めた配送例の検証手順は `docs/development.md` を参照してください。
+- [Delivery specification, Rust transitions, and counterexamples](https://github.com/CAPHTECH/tokimori/blob/main/docs/delivery.md)
+- [Mapping xiryu specifications to Rust tests](https://github.com/CAPHTECH/tokimori/blob/main/docs/spec-to-test.md)
+- [Checker design and public contract](https://github.com/CAPHTECH/tokimori/blob/main/docs/checker.md)
+- [Development checks, including xiryu](https://github.com/CAPHTECH/tokimori/blob/main/docs/development.md)
+
+## License
+
+Tokimori is available under either the MIT license ([LICENSE-MIT](https://github.com/CAPHTECH/tokimori/blob/main/LICENSE-MIT)) or Apache License 2.0 ([LICENSE-APACHE](https://github.com/CAPHTECH/tokimori/blob/main/LICENSE-APACHE)), at your option.

@@ -74,14 +74,85 @@ class HarnessTests(unittest.TestCase):
         self.assertIn("regression", result["error"])
         self.assertNotIn("coverage", result["crate"])
 
-    def test_example_and_mutated_implementation(self):
+    def delivery_document(self, with_crate=False):
+        if with_crate:
+            for name in ("Cargo.toml", "README.md"):
+                shutil.copyfile(harness.ROOT / name, self.root / name)
+            shutil.copytree(harness.ROOT / "src", self.root / "src")
         docs = self.root / "docs"
         docs.mkdir()
-        doc = (harness.ROOT / "docs/delivery.md").read_text()
         path = docs / "delivery.md"
-        path.write_text(doc)
+        shutil.copyfile(harness.ROOT / "docs/delivery.md", path)
+        return path
+
+    def test_documented_tokimori_test_must_compile(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(), "let verdict = check(&Delivery", "let verdict = check_typo(&Delivery"
+        ))
+        result = self.invoke("example", "--quick", code=1)
+        self.assertIn("cannot find function", result["error"])
+        self.assertIn("check_typo", result["error"])
+
+    def test_documented_tokimori_tests_cannot_be_ignored(self):
+        path = self.delivery_document(with_crate=True)
+        path.write_text(harness.replace_once(
+            path.read_text(),
+            "#[test]\nfn req_delivery_01_trigger_reachable",
+            "#[test]\n#[ignore]\nfn req_delivery_01_trigger_reachable",
+        ))
+        result = self.invoke("all", "--quick", code=1)
+        self.assertIn("delivery document tests", result["error"])
+        self.assertIn("'ignored': 1", result["error"])
+
+    def test_xiryu_checks_the_lasso_returned_by_tokimori(self):
+        path = self.delivery_document(with_crate=True)
+        result = self.invoke("example", "--quick")
+        integration = result["delivery_integration"]
+        self.assertEqual(integration["tests"], {"passed": 4, "ignored": 0, "filtered": 0})
+        self.assertEqual(integration["trace_checks"]["delivery"]["status"], "INVALID_TRACE")
+        self.assertEqual(integration["trace_checks"]["delivery"]["invalid_step"], 3)
+        self.assertEqual(integration["trace_checks"]["retry"]["status"], "PROPERTY_VIOLATED")
+        original_trace = integration["counterexample"]
+
+        # Extend the real witness by one period without touching the fixed JSON.
+        imports = "use tokimori::{atom, check, find_state, Model, Verdict};"
+        wrapper = r"""use tokimori::{atom, find_state, Model, Verdict};
+
+fn check(
+    model: &Delivery,
+    formula: &tokimori::Formula<Phase>,
+) -> Result<Verdict<Phase, Command>, tokimori::CheckError> {
+    let mut verdict = tokimori::check(model, formula)?;
+    if let Verdict::Violated(witness) = &mut verdict {
+        let start = witness.loop_start;
+        let states = witness.path.states[start + 1..].to_vec();
+        let steps = witness.path.steps[start..].to_vec();
+        witness.path.states.extend(states);
+        witness.path.steps.extend(steps);
+    }
+    Ok(verdict)
+}
+"""
+        path.write_text(harness.replace_once(path.read_text(), imports, wrapper))
+        longer = self.invoke("example", "--quick")
+        actual = longer["delivery_integration"]["counterexample"]
+        start = original_trace["loop_start"]
+        self.assertEqual(actual["loop_start"], start)
+        self.assertEqual(actual["steps"],
+                         original_trace["steps"] + original_trace["steps"][start + 1:])
+        retry = longer["delivery_integration"]["trace_checks"]["retry"]
+        self.assertEqual(retry["status"], "PROPERTY_VIOLATED")
+        self.assertIn(f"{len(actual['steps'])} states", retry["scope"])
+        self.assertEqual(longer["xiryu"]["retry"]["trace"]["scope"],
+                         result["xiryu"]["retry"]["trace"]["scope"])
+
+    def test_example_and_mutated_implementation(self):
+        path = self.delivery_document()
+        doc = path.read_text()
         result = self.invoke("all", "--quick")
         self.assertEqual(result["crate"]["status"], "not_implemented")
+        self.assertNotIn("delivery_integration", result)
         self.assertEqual(result["xiryu"]["retry"]["status"], "VIOLATION")
         self.assertEqual(result["xiryu"]["missing"]["status"], "VACUOUS")
         self.assertEqual(result["example"]["tests"]["passed"], 1)

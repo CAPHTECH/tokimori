@@ -91,7 +91,7 @@ impl<'a, P: Eq + Hash> Formulas<&'a P> {
             current += 1;
         }
 
-        // 子は親より後ろに列挙されるので、末尾から子の正規化 ID を参照できる。
+        // Children appear after their parents, so the reverse walk can use normalized child IDs.
         for index in (0..pending.len()).rev() {
             let entry = &pending[index];
             let negated = entry.negated;
@@ -122,7 +122,7 @@ impl<'a, P: Eq + Hash> Formulas<&'a P> {
                     temporal(until, child(0), child(1))
                 }
                 FormulaNode::WeakUntil(..) => {
-                    // p W q = q R (p ∨ q)。否定の下では R と ∨ を双対にする。
+                    // p W q = q R (p ∨ q). Negation dualizes R and ∨.
                     let combined = self.intern(boolean(negated, child(0), child(1)));
                     temporal(negated, child(1), combined)
                 }
@@ -283,7 +283,7 @@ impl<P: Copy + Eq + Hash> Builder<P> {
                 _ => None,
             })
             .collect();
-        // 遷移元が待っている集合に入ったときだけ、後続の受理集合番号を進める。
+        // Advance the acceptance set index only when the source state belongs to the current set.
         let (accepting, next_waiting) = match self.formulas.untils.get(waiting) {
             None => (true, 0),
             Some((until, rhs)) if !tableau.now.contains(until) || tableau.now.contains(rhs) => {

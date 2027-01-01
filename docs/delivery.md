@@ -1,12 +1,12 @@
-# 配送処理の設計例
+# Delivery Processing Example
 
-[設計の入口](README.md) · [変換規則](spec-to-test.md) · [検査器の API](checker.md)
+[Design overview](README.md) · [Specification-to-test rules](spec-to-test.md) · [Checker API](checker.md#public-api)
 
-配送ジョブを一件だけ扱う。受付後に一度だけ処理を延期できる。ここでの完了は状態 Done への到達。外部への実配送や経過秒数は観測しない。
+This example handles one delivery job. After submission, processing may be deferred once. Completion means reaching `Done`. The model observes neither actual delivery to an external destination nor elapsed seconds.
 
-## 入力となる形式記述
+## Formal specification
 
-[xiryu](https://caphtech.github.io/xiryu/ja/) の `state_machine` 用の例。以下のブロックを `delivery.dsl` として扱う。宣言した性質は REQ_DELIVERY_01 の一件。受付と再試行の到達性はテストの有効性を確認する補助検査とする。
+This example uses the `state_machine` domain of [xiryu](https://caphtech.github.io/xiryu/). Save the following block as `delivery.dsl`. It declares a single property, REQ_DELIVERY_01. Supplementary reachability checks for submission and retry confirm that the tests exercise those cases.
 
 ```dsl
 mode ltl_complete
@@ -24,7 +24,7 @@ transition done_loop: Done -> Done
 leads_to state == Pending -> state == Done
 ```
 
-`leads_to` の右辺は同じ時刻に成立してもよい。ここでは Pending と Done が排他的なので、後の時刻での完了が必要になる。`steps 8` は完了までの期限を意味しない。
+In `leads_to`, the right-hand side may hold at the same time as the left-hand side. Here, `Pending` and `Done` are mutually exclusive, so completion must occur at a later step. The `steps 8` setting applies to verification and imposes no deadline for completion.
 
 ```mermaid
 stateDiagram-v2
@@ -36,11 +36,11 @@ stateDiagram-v2
     Done --> Done : Stutter
 ```
 
-xiryu では Done に明示した done_loop で観測を継続する。図の Stutter は Tokimori がモデルの終端に補う同じ観測の反復。アプリの入力には含めない。このモデルには自発的な待機も公平性の指定もない。利用者が永遠に次の操作を行わない実行を扱いたい場合は、待機を操作に加えて要求を再検討する。
+In xiryu, the explicit `done_loop` continues observations at `Done`. In the diagram, `Stutter` is Tokimori's synthetic repetition of the same observation at a terminal state. It is outside the application's input alphabet. The model specifies neither voluntary waiting nor fairness. To cover executions in which a user never takes the next action, add a wait action and reconsider the requirement.
 
-## 検査対象の例
+## Code under test
 
-次のコードをアプリ側の `crate::delivery` と仮定する。実プロジェクトでは既存の遷移関数を使う。AI がこの部分を仕様から書き写して製品の検査と報告することはできない。
+Treat the following code as the application's `crate::delivery` module. In a real project, use its existing transition function. An AI-generated copy of the specification alone provides no basis for claiming that the production implementation was checked.
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,18 +71,18 @@ pub fn apply(phase: Phase, cmd: Command) -> Option<Phase> {
 }
 ```
 
-## 人が確認する対応
+## Mapping reviewed by a human
 
-| 仕様上の対象 | Rust の観測・入力 | 判断の根拠 |
+| Specification element | Rust observation or input | Rationale |
 |---|---|---|
-| 初期状態 | Phase::Idle | この例では単一ジョブの初期値を固定 |
-| state == X | 現在の Phase が X | 一つの公開状態で、将来を決める隠れた変数はない |
-| submit / defer_once | Submit / DeferOnce | 三つの Rust 操作を各状態で全て試す。1 回の受理が 1 ステップ |
-| finish / finish_retry | Finish | 遷移元が Pending なら finish、Retrying なら finish_retry に対応 |
-| 対応する遷移が無効 | apply の None | この API は無効入力を状態変化も時刻進行もない拒否として扱う。失敗や待機を表す API ではこの対応を使えない |
-| done_loop | Done で有効な操作がない | 実装に余分な遷移があれば列挙する。モデル側で打ち消さない |
+| Initial state | `Phase::Idle` | The initial value of the single job is fixed in this example. |
+| `state == X` | The current `Phase` is `X` | A single public state variable captures all information that determines future behavior. |
+| `submit` / `defer_once` | `Submit` / `DeferOnce` | Try all three Rust actions in every state. Each accepted action advances one step. |
+| `finish` / `finish_retry` | `Finish` | The source state determines the mapping. `Pending` maps to `finish` and `Retrying` to `finish_retry`. |
+| The corresponding transition is disabled | `apply` returns `None` | This API rejects invalid input without changing state or advancing time. APIs that model failures or waiting require a different mapping. |
+| `done_loop` | `Done` has no enabled actions | Enumerate any additional transitions the implementation allows and retain them in the model. |
 
-この対応をテストモジュール内に一度書く。手書きの範囲は下の `impl` まで。各操作の結果を仕様の遷移表で絞り込まない。
+Write this mapping once in the test module. The `impl` below is the extent of the handwritten adapter. Keep every operation result that the implementation returns, irrespective of the specification's transition table.
 
 ```rust
 use crate::delivery::{apply, Command, Phase};
@@ -108,16 +108,16 @@ impl Model for Delivery {
 }
 ```
 
-## AI または将来の生成器が書くテスト
+## Tests from the specification
 
-同じモジュールに置く。最初の 3 件は [公開 API](checker.md#公開-api)を使う。4 件目はモデルへの接続を確認する通常の Rust テスト。型で表せる命題の範囲はこの例では Phase と同じ。
+Place the tests in the same module. The first three use the [public API](checker.md#public-api). The fourth is an ordinary Rust test that checks the model's connection to the implementation. In this example, propositions range over the same `Phase` type as states.
 
-| 由来 | テストの意図 | 正常版での期待 |
+| Source | Test intent | Expected result for the correct implementation |
 |---|---|---|
-| REQ_DELIVERY_01 / leads_to | `G(Pending → F Done)` | 直接完了と延期後の完了の双方で Holds |
-| 前件の補助検査 | 前件 Pending が到達可能 | Submit で到達 |
-| 分岐の補助検査 | Retrying に至る経路が一つ以上ある | Submit, DeferOnce で到達。全経路での再試行は要求しない |
-| 遷移の照合 | 4 状態 × 3 操作の受理、拒否、遷移先を比較 | Done だけで実操作が尽きる。仕様の done_loop は Rust の操作数に含めない |
+| REQ_DELIVERY_01 / `leads_to` | `G(Pending → F Done)` | `Holds` for both direct completion and completion after deferral. |
+| Supplementary trigger check | The antecedent `Pending` is reachable. | `Submit` reaches `Pending`. |
+| Supplementary branch check | At least one path reaches `Retrying`. | `Submit` followed by `DeferOnce` reaches it. Other paths may bypass retry. |
+| Transition comparison | Compare acceptance, rejection, and destinations for 4 states × 3 actions. | Only `Done` has no real actions left. The specification's `done_loop` is excluded from the count of Rust actions. |
 
 ```rust
 #[test]
@@ -152,14 +152,14 @@ fn delivery_retry_branch_reachable() {
 }
 ```
 
-次の遷移照合テストは、上に示した配送処理の Rust コードだけで単独実行できる。
+The following transition comparison can run on its own against the delivery Rust code shown above.
 
 ```rust
 #[test]
 fn delivery_transitions_match_spec() {
     use Command::*;
     use Phase::*;
-    // 列は Submit, DeferOnce, Finish。期待値は仕様の遷移から取る。
+    // Columns in order are Submit, DeferOnce, and Finish. Expected results come from the specification's transitions.
     for (s, expected) in [
         (Idle, [Some(Pending), None, None]),
         (Pending, [None, Some(Retrying), Some(Done)]),
@@ -173,15 +173,15 @@ fn delivery_transitions_match_spec() {
 }
 ```
 
-## 期待を変えずに感度を確かめる
+## Checking test sensitivity
 
-| 対象側だけに加える変更 | 応答性 | 前件到達 | 分岐到達 | 遷移照合 |
+| Change made only to the code under test | Response property | Trigger reachability | Branch reachability | Transition comparison |
 |---|---|---|---|---|
-| 変更なし | 成立 | 到達 | 到達 | 一致 |
-| `(Retrying, Finish)` の結果を `Some(Retrying)` に変更 | 違反 | 到達 | 到達 | 1 件不一致 |
-| `(Idle, Submit)` の結果を `None` に変更 | 空虚に成立 | 到達不能 | 到達不能 | 1 件不一致 |
+| None | Holds | Reachable | Reachable | Matches |
+| Change the result of `(Retrying, Finish)` to `Some(Retrying)` | Violated | Reachable | Reachable | 1 mismatch |
+| Change the result of `(Idle, Submit)` to `None` | Holds vacuously | Unreachable | Unreachable | 1 mismatch |
 
-最初の故障では直接完了する経路が残る。違反を示すモデル上の反例の一例は以下。実際に返る周期の長さや入口は BA の状態によって変わり得る。
+The first fault still allows a path to direct completion. The following is one counterexample in the model. The actual period length and entry point may vary with the Büchi automaton state.
 
 ```text
 states      [Idle, Pending, Retrying, Retrying]
@@ -189,13 +189,21 @@ steps       [Submit, DeferOnce, Finish]
 loop_start  2
 ```
 
-時刻 1 で要求が発生し、その後 Pending が偽になっても完了の義務は残る。時刻 2 から Finish を何回繰り返しても Done にならない。二つ目の故障では Idle のみが到達可能であり、前件が一度も成立しない。到達性の失敗を応答性の反例としては報告しない。
+The request arises at time 1. The obligation to complete remains even after `Pending` becomes false. Repeating `Finish` any number of times from time 2 never reaches `Done`. With the second fault, only `Idle` is reachable, so the antecedent never becomes true. Report the reachability failure separately from response counterexamples.
 
-## 検証記録
+## Verification record
 
-v0.1.0 の検査器で配送例の正常版、再試行の故障版、受付できない版を確認するには、リポジトリのルートで `cargo test --test conformance delivery::` を実行する。以下は検査器を実装する前の記録。
+### Current checks
 
-xiryu 0.15.0 で確認した。以下は Tokimori ルートから Markdown 内のサンプルを一時ディレクトリに取り出して再現する手順。ここでの抽出は実験用のコードブロックを保存するだけで、仕様の構文解析は xiryu に任せる。
+The delivery conformance test introduced in v0.1.0 checks the correct version, the retry fault, and the version that cannot accept a submission. Run `cargo test --test conformance delivery::` from the repository root.
+
+In v0.1.1, `python3 tools/harness.py example` also runs the four Rust tests shown above against the local Tokimori crate. It changes the retry transition in a temporary copy and translates the counterexample returned by Tokimori to a xiryu trace. The expected results for that trace are `INVALID_TRACE` against the original specification and `PROPERTY_VIOLATED` against the retry specification. The harness also checks the example JSON below against both specifications. These trace verdicts concern individual traces. See the [development harness](development.md#delivery-example) for the all-path specification checks and their expected results.
+
+### Design-stage verification
+
+The record below predates the implementation of the Tokimori checker.
+
+The following procedure was verified with xiryu 0.15.0. Run it from the Tokimori repository root to extract the Markdown examples into a temporary directory. The extraction step only saves the code blocks used in the experiment. xiryu parses the specification.
 
 ```sh
 work=$(mktemp -d)
@@ -214,14 +222,14 @@ xiryu conformance --export-contracts - delivery.xry
 [xiryu] Scope: unbounded: every fair run (complete LTL, completeness bound 8, kernel-certified); evidence: the lowered .xry passed 1-step translation validation against BSemantics (DRAT-certified) and explicit-state explore() agrees; unmodeled: finite (deadlocking) runs, anything not declared in the spec or not modeled by the DSFL, rule/assume/fairness are assumed, not checked, a mistake in the shared declarative frontend (both sides come from one parse)
 ```
 
-- 正常版の `check` は終了コード 0。初期状態は Idle、追加の assume、rule、公平性指定はない。4 状態に到達し、到達可能な行き止まりは 0、底 SCC は Done の自己ループだけだった。この保証はモデル化した無限経路に限られる。
-- 仕様のコピーで `finish_retry` の遷移先だけを Retrying にすると `VIOLATION`（終了コード 1）。時刻 2 で Retrying に入り、finish_retry でそこに留まる周期を確認した。別のコピーで submit を削除すると、初期状態で停止して `VACUOUS`（終了コード 3）。Tokimori の自己ループ補完との差が、前件到達と遷移照合を分ける理由である。
-- `--audit --audit-structure` の結果は PASS。追加で ambiguity も試したが、xiryu 0.15.0 では有限長の安全性モデルに限定されており、この LTL 例の曖昧性検査は未実施。
-- Rust 例は rustc 1.99.1、edition 2021。実際に apply を全 12 組で実行し、出力された Core の単純な事前・事後条件と、上の操作対応に従って比較した。有効 4 件、拒否 8 件が一致。変更版は各 1 件ずつ不一致。契約のエクスポート自体は検証を行わない。
-- 仮の API 宣言で 4 件の登録を確認し、遷移照合テストは実行した。Tokimori 本体と自動生成器は未実装。表の応答性・到達性の判定と反例は Tokimori に期待する結果である。
+- The correct version's `check` returned exit code 0. The initial state was `Idle`, with no additional `assume`, `rule`, or fairness declarations. All four states were reachable, there were no reachable dead ends, and the only bottom strongly connected component was the self-loop at `Done`. The guarantee covers the modeled infinite paths.
+- In a copy of the specification, changing only the destination of `finish_retry` to `Retrying` produced `VIOLATION` (exit code 1). The counterexample reached `Retrying` at time 2 and remained there in a loop via `finish_retry`. In a separate copy, deleting `submit` caused execution to stop at the initial state and produced `VACUOUS` (exit code 3). This difference from Tokimori's terminal self-loop is why trigger reachability and transition comparison are checked separately.
+- `--audit --audit-structure` returned PASS. An ambiguity check was also attempted. In xiryu 0.15.0 it is limited to finite safety models, so the ambiguity of this LTL example was not checked.
+- The Rust example used rustc 1.99.1 and edition 2021. `apply` was executed for all 12 pairs and compared against the simple preconditions and postconditions in the exported Core, using the action mapping above. All 4 enabled cases and 8 rejected cases matched. Each modified version produced 1 mismatch. Exporting the contracts does not perform verification.
+- A provisional API declaration was used to confirm that 4 tests were registered, and the transition comparison test was run. At the time, the Tokimori checker and the automatic generator were unimplemented. The table records the expected Tokimori results for response, reachability, and the counterexample.
 
 <details>
-<summary>二つの変更版の判定と保証範囲</summary>
+<summary>Verdicts and assurance scopes for the two modified versions</summary>
 
 ```text
 [xiryu] Result: VIOLATION
@@ -237,9 +245,9 @@ xiryu conformance --export-contracts - delivery.xry
 
 </details>
 
-### xiryu で反例を照合する
+### Checking the counterexample with xiryu
 
-xiryu のトレース形式では、最初に初期状態を置き、以降は実行した操作を遷移先の状態に付ける。上の手順で保存した次の例を両方の仕様に渡す。
+In xiryu's trace format, the initial state comes first. Each subsequent state carries the action that reached it. Use the following example, saved by the procedure above, with both versions of the specification.
 
 ```json
 {
@@ -253,10 +261,10 @@ xiryu のトレース形式では、最初に初期状態を置き、以降は�
 }
 ```
 
-元の仕様にはこの最後の辺がないため `INVALID_TRACE`。上記の変更を施した再試行版に同じ列を与えると、辺は存在し、応答性に違反するため `PROPERTY_VIOLATED` になる。どちらもこのトレースだけを対象にした結果である。
+The last edge is absent from the original specification, so checking it produces `INVALID_TRACE`. In the modified retry version, that edge exists and the same sequence violates the response property, so it produces `PROPERTY_VIOLATED`. Both results concern this trace alone.
 
 ```sh
-# 直前の一時ディレクトリで実行。期待する終了コードは順に 1、3、5、1。
+# Run in the temporary directory created above. The expected exit codes are 1, 3, 5, and 1, in order.
 sed 's/finish_retry: Retrying -> Done/finish_retry: Retrying -> Retrying/' delivery.dsl > retry.dsl
 sed '/transition submit:/d' delivery.dsl > missing.dsl
 xiryu check --domain state_machine retry.dsl
@@ -265,7 +273,7 @@ xiryu trace check --json --domain state_machine delivery.dsl retry.json
 xiryu trace check --json --domain state_machine retry.dsl retry.json
 ```
 
-二つの trace check はともに `spec_domain=state_machine`、`tv_obligations_checked=9`。出力の範囲は以下の通り。
+Both trace checks report `spec_domain=state_machine` and `tv_obligations_checked=9`. Their output describes the following scopes.
 
 ```text
 delivery.dsl / INVALID_TRACE

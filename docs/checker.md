@@ -1,10 +1,10 @@
-# モデル検査器の設計
+# Model checker design
 
-[設計の入口](README.md) · [仕様からの変換](spec-to-test.md) · [利用例](delivery.md)
+[Design overview](README.md) · [Translating specifications into tests](spec-to-test.md) · [Delivery example](delivery.md)
 
-## 公開 API
+## Public API
 
-[`src/lib.rs`](../src/lib.rs) の公開契約を示す。標準ライブラリだけで利用側を記述できる。ここにはシグネチャを記載し、探索の実装と型の内部表現は省略する。
+The public contract in [`src/lib.rs`](../src/lib.rs) uses only the Rust standard library in calling code. The signatures below omit the search implementation and the types' internal representations.
 
 ```rust
 use std::hash::Hash;
@@ -63,101 +63,102 @@ pub fn find_state_with_limits<M: Model>(
 ) -> Result<Option<Path<M::State, M::Action>>, CheckError>;
 ```
 
-- `Formula<P>` は命題型 P を持つ式。`atom` と定数 `Formula::truth()`、`Formula::falsity()` から、`not`、`and`、`or`、`implies`、`next`、`eventually`、`globally`、`until`、`weak_until`、`release` で合成する。各メソッドは値を消費して同型の式を返す。再利用には `clone()` を使う。
-- `find_state` はモデルだけを幅優先探索する。初期状態も対象。到達すれば `Some(経路)`、探索を完了しても到達しなければ `None`。任意の状態述語はモデルの命題として定義できる。否定式との直積ではトリガーが到達できるかを一般に判定できない。
-- `check` は無限経路の全称判定を行う。`Ok(Holds)` のみを肯定テストの成功とする。`Ok(Violated(_))` は再生可能な証拠を伴い、`Err` は未判定。診断用の型には条件付きで `Debug` を実装する。失敗するテストでは要求 ID、性質名、元の式とともに表示する。
-- 既定の関数は無制限で有限モデルの完全探索を行う。`check_with_limits` と `find_state_with_limits` は末尾に `Limits` を値で受け取る。`Limits::default()` はすべてのフィールドが `None` で、`None` の項目に固定上限はない。指定数を超える新規要素の登録前にエラーを返す。既訪問の状態への辺は状態数を増やさない。到達性探索ではモデル状態数だけが対象。
+- `Formula<P>` represents a formula over propositions of type `P`. Build formulas from `atom` and the constants `Formula::truth()` and `Formula::falsity()`. Combine them with `not`, `and`, `or`, `implies`, `next`, `eventually`, `globally`, `until`, `weak_until`, and `release`. Each method consumes the formula and returns a formula of the same type. Use `clone()` to reuse one.
+- `find_state` performs a breadth-first search of the model itself, including its initial states. It returns `Some(path)` when it reaches a matching state or `None` when it exhausts the search without a match. A model can express any state predicate as a proposition. The product with a negated formula cannot establish trigger reachability in general.
+- `check` tests whether a property holds on all infinite paths. A positive test passes only on `Ok(Holds)`. `Ok(Violated(_))` carries replayable evidence, and `Err` indicates an inconclusive check. Diagnostic types implement `Debug` conditionally. Show the diagnostic together with the requirement ID, property name, and original formula when a test fails.
+- By default, the functions perform exhaustive searches of finite models without limits. `check_with_limits` and `find_state_with_limits` take `Limits` by value as their last argument. `Limits::default()` sets all fields to `None`, which places no fixed upper bound on the corresponding resource. The functions return an error before registering a new element that would exceed a limit. An edge to a visited state leaves the state count unchanged. Reachability searches apply only the model state limit.
 
-### モデル作者の契約
+### Contract for model authors
 
-1. 初期状態は一つ以上。到達可能な状態数と各状態の後続数は有限で、同じ入力から同じ結果を得られること。時刻、乱数、キュー、再試行回数が将来に影響する場合は必要な情報を状態か入力に表す。
-2. 等しい状態は同じ命題値と同じ選択肢・後続を持つ。画面表示が同じでも、内部の再試行予算が違えば通常は別状態。入力順は診断の再現のため安定させ、判定は順序に依存させない。
-3. `successors` は許された操作と結果をすべて返す。異なる操作が同じ状態に着いても再生用に辺の操作を保持する。非決定な結果を再現するには選択内容も操作に入れる。実際のネットワーク送信や DB 更新を探索中に行わない。
-4. 空の後続は停止を意味する。停止が許可されたかは別の性質。モデル作成の失敗や観測不能を空集合や false に変換しない。初版の trait は全域関数を対象とし、失敗し得る準備は構築時に検査してテストを停止する。
-5. 状態ラベルに対して式を評価する。操作に言及するには、直前の操作などを状態に含めて初期値を定める。終端での値の持続も明示する。時間単位はモデルの 1 遷移であり、秒単位の期限に読み替えない。
+1. Provide at least one initial state. The number of reachable states and the number of successors per state must be finite. The same inputs must produce the same results. Include information about time, randomness, queues, or retry counts in the state or inputs when it affects future behavior.
+2. Equal states must have equal proposition values and the same choices and successors. For example, identical displays with different remaining retry budgets normally represent different states. Keep the enumeration order stable for reproducible diagnostics. Verdicts must be independent of that order.
+3. `successors` returns all permitted actions and outcomes. Preserve each edge's action for replay, even when distinct actions reach the same state. Include the chosen outcome in the action to replay nondeterministic results. Leave real network sends and database updates outside the search.
+4. An empty successor list means termination. Check that termination is allowed as a separate property. Reserve empty sets and `false` for valid observations. The initial trait requires total functions, so check fallible setup during model construction and stop the test if construction fails or an observation is unavailable.
+5. Evaluate formulas against state labels. To express a property about actions, include information such as the previous action in the state and define its initial value. Specify how values persist at terminal states. The time unit is 1 model transition. Interpret deadlines in transitions, independent of elapsed seconds.
 
-## 意味論
+## Semantics
 
-モデルを `M = (S, I, →, L)` とする。後続のないモデル状態 s に限って `s —Stutter→ s` を補う。非終端で任意に待機できるようにはしない。初期状態を時刻 0 とし、すべての初期状態からのすべての無限経路で φ が真なら成立。暗黙の公平性はない。
+Let the model be `M = (S, I, →, L)`. Add `s —Stutter→ s` only when model state s has no successors. Waiting is unavailable at nonterminal states unless the model permits it. Time 0 is the initial state. The property holds if φ is true on every infinite path from every initial state. There is no implicit fairness.
 
-| 記法 | 時刻 i で真になる条件 |
+| Notation | Truth condition at time i |
 |---|---|
-| X p | i + 1 で p |
-| F p / G p | i 以降のどこかで p / すべての位置で p |
-| p U q | ある j ≥ i で q、かつ i 以上 j 未満の全位置で p |
-| p W q | p U q または G p |
-| p R q | q が永久に真、またはある j ≥ i で p が真で i から j を含めて q が真 |
+| X p | p holds at i + 1 |
+| F p / G p | p holds at some position from i onward / at every position from i onward |
+| p U q | q holds at some j ≥ i, and p holds at every position from i up to, but excluding, j |
+| p W q | p U q or G p |
+| p R q | q holds forever, or p holds at some j ≥ i and q holds from i through j inclusive |
 
-例えば `{p} → ∅ → {p}^ω` では時刻 0 の p と X X p が真、X p が偽。有限ログの終端に暗黙に自己ループを補って同じ結果だとは扱わない。
+On `{p} → ∅ → {p}^ω` at time 0, p and X X p are true, and X p is false. A finite log has no implied terminal self-loop, so the same result cannot be assumed for the log.
 
-### xiryu との照合条件
+### Conditions for comparison with xiryu
 
-xiryu の `state_machine` に暗黙の待機はない。無限経路を比較する際は、正常終了に対応する自己ループを仕様側に明記し、Rust 側ではその状態でのみ停止が許されることを検査する。[配送例](delivery.md)では全状態と入力の組を比較する。一般の有限モデルで停止検査を行うときは初期状態からモデル単独で到達状態を列挙する。直積では否定した式に合わない経路が途中で消えるため、停止検査を兼ねられない。
+xiryu's `state_machine` has no implicit waiting. To compare infinite paths, explicitly add a self-loop to the specification at normal termination. On the Rust side, check that termination is allowed only in that state. The delivery example compares every state and input combination. For termination checks on a general finite model, enumerate the reachable states of the model itself from its initial states. A product graph drops paths that stop matching the negated formula, which makes it unsuitable for this termination check. [Delivery example](delivery.md)
 
-両者の比較対象は対応づけた命題の無限列。操作履歴も要求に含む場合は、合成した Stutter が実操作と区別できるようにする。公平性条件が付く仕様、途中に観測不能の操作が入る仕様、有限の停止をそのまま許す仕様ではこの対応を仮定しない。
+The comparison concerns corresponding infinite sequences of propositions. If the requirement includes the action history, distinguish the synthetic `Stutter` from actual actions. When the specification adds fairness conditions, includes unobservable intermediate actions, or permits finite termination as written, establish the correspondence before relying on it.
 
-## 否定式から Büchi オートマトンへ
+## From the negated formula to a Büchi automaton
 
-[Gerth らのタブロー構成](https://orbi.uliege.be/bitstream/2268/116644/1/GPVW95-pstv.pdf) を基にする。検査の入口で φ を一度だけ否定し、`L(A) = { w | w ⊨ ¬φ }` を満たす通常の状態受理型 BA を構成する。公開する式と内部の否定標準形を分ける。
+The checker uses the tableau construction by Gerth et al. as its basis. At the entry point, negate φ once and build a standard Büchi automaton (BA) with state-based acceptance whose language is `L(A) = { w | w ⊨ ¬φ }`. The public formula and the internal negation normal form are separate representations. [Gerth et al.'s tableau construction](https://orbi.uliege.be/bitstream/2268/116644/1/GPVW95-pstv.pdf)
 
-1. 含意を除き、`F p ≡ true U p`、`G p ≡ false R p`、`p W q ≡ q R (p ∨ q)` と展開する。否定は論理結合子を双対にし、X を通過し、U と R を左右順を保って交換しながら両辺を否定する。内部では定数、正負リテラル、∧、∨、X、U、R だけを表現できるようにする。
-2. 初期展開は `todo = {NNF(¬φ)}`、`now = next = ∅`。todo から除いた式を now に残し、同じ時刻に二重に展開しない。false または矛盾するリテラルを含む枝は棄却する。∧ は両項を追加、∨ は二分岐。X p は p を next に追加する。
-3. `u = p U q` なら「今 q」と「今 p かつ次に u」に分岐する。`r = p R q` なら「今 q かつ今 p」と「今 q かつ次に r」に分岐する。now には展開した複合式も残す。
-4. todo が空なら組 `(now, next)` を完成ノードとして同一視する。最初の展開で得た全完成ノードが初期集合。各ノードの now のリテラルが遷移元のガード。後続の展開は **next だけ** を todo に入れ、now と next を空に戻す。空の義務は任意の記号を読める空ノードへつなぐ。矛盾で枝が消えた場合と区別する。
-5. U 部分式 u ごとに `Fᵤ = { n | u ∉ now(n) または rhs(u) ∈ now(n) }` を設け、各集合を無限回訪問させる。これで U の永久先送りを排除する。R にも同じ条件を加えると、右辺が永久に成立する実行を誤って落とす。
-6. 受理集合が k > 0 個なら BA 状態は `(n, i)`。i は次に待つ集合で初期値 0。遷移元 n が Fᵢ に入るときだけ `(i+1) mod k` に進める。受理条件は `i = 0 ∧ n ∈ F₀`。k = 0 なら全状態が受理。空の受理集合を一つ含む場合は受理実行が存在しない。
+1. Eliminate implication and expand `F p ≡ true U p`, `G p ≡ false R p`, and `p W q ≡ q R (p ∨ q)`. To push negation inward, dualize the Boolean connectives, pass through X, and swap U and R while negating the operands in their original order. The internal representation contains only constants, positive and negative literals, ∧, ∨, X, U, and R.
+2. Begin the expansion with `todo = {NNF(¬φ)}` and `now = next = ∅`. Keep each formula removed from `todo` in `now` to expand it at most once per time step. Reject any branch that contains false or contradictory literals. For ∧, add both operands. For ∨, split into two branches. For X p, add p to `next`.
+3. Split `u = p U q` into “q now” and “p now and u next.” Split `r = p R q` into “q and p now” and “q now and r next.” Keep the expanded compound formulas in `now` as well.
+4. When `todo` is empty, identify completed nodes by the pair `(now, next)`. The first expansion produces the initial set of completed nodes. The literals in a node's `now` form its guard on outgoing transitions. To expand a successor, seed `todo` with **only `next`** and reset `now` and `next` to empty. An empty set of obligations leads to an empty node that can read any symbol. A contradiction eliminates the branch.
+5. For each U subformula u, define `Fᵤ = { n | u ∉ now(n) or rhs(u) ∈ now(n) }` and require infinitely many visits to each set. This excludes indefinite postponement of U. Applying the same condition to R would incorrectly discard runs where the right operand holds forever.
+6. With k > 0 acceptance sets, BA states are pairs `(n, i)`. The index i is the next set to wait for and starts at 0. Advance it to `(i+1) mod k` only when the source node n belongs to Fᵢ. The acceptance condition is `i = 0 ∧ n ∈ F₀`. With k = 0, all states are accepting. If any acceptance set is empty, there is no accepting run.
 
-## 直積と空性判定
+## Product graph and emptiness checking
 
-`M ⊨ φ ⇔ L(M × A) = ∅`。モデル全体を別途 BA に変換せず、全モデル状態を受理とみなす。
+`M ⊨ φ ⇔ L(M × A) = ∅`. Treat every model state as accepting without converting the entire model to a separate BA.
 
 ```text
 roots = I × initial(A)
-queue = すべての roots を一度ずつ登録
-while queue が空でない:
+queue = register each root once
+while queue is not empty:
     (s, q) = queue.pop_front()
-    q のガードが L(s) に合わなければこの頂点の処理を終える
-    for (action, t) in モデルの後続（終端だけ補完）:
-        for r in BA の q の各後続:
-            未登録の (t, r) なら親と操作を保存し queue に追加
-            辺 (s, q) ─action→ (t, r) を保存
-for C in 到達した直積グラフの強連結成分:
-    C が受理頂点を含み、かつ 2 頂点以上または自己ループあり:
-        受理頂点を経由する反例を復元して Violated を返す
-Holds を返す
+    if the guard of q does not match L(s), skip this vertex
+    for (action, t) in model successors (add a self-loop only at terminal states):
+        for r in the BA successors of q:
+            if (t, r) is new, store its parent and action and add it to queue
+            store the edge (s, q) ─action→ (t, r)
+for C in the strongly connected components of the reachable product graph:
+    if C contains an accepting vertex and either has at least 2 vertices or has a self-loop:
+        reconstruct a counterexample through the accepting vertex and return Violated
+return Holds
 ```
 
-- ラベルは遷移元で 1 回分消費する。BA 側に遷移がなければそこで枝は消える。モデルの終端補完を BA や直積の行き止まりに適用してはならない。初期状態のない BA は空言語を表せる。
-- 訪問済みキーはモデル状態と BA 状態の組。受理集合の番号も含める。ガードに現れる正負の命題を `holds` で調べ、全命題の冪集合を作らない。
-- 初版は到達部分の隣接リストを保持し、反復版の Kosaraju 法で SCC を求める。逆辺の保存と引き換えに探索と反例の復元を分けられる。グラフ構築後の時間・空間はともに O(|V| + |E|)。式からの変換は最悪指数的で、直積の頂点数上限は |S| × |Q|。
+- Each transition consumes 1 label at its source. A branch ends when the BA has no transition. Add self-loops only for terminal states of the model. Dead ends in the BA or product graph remain dead ends. A BA with no initial states can represent the empty language.
+- Key visited vertices by the model state and BA state, including the acceptance set index. Use `holds` to check the positive and negative propositions in the guard without constructing the power set of all propositions.
+- The initial release keeps adjacency lists for the reachable subgraph and finds strongly connected components (SCCs) with an iterative implementation of Kosaraju's algorithm. Storing reverse edges lets the implementation separate search from counterexample reconstruction. After graph construction, time and space are both `O(|V| + |E|)`. Converting a formula takes exponential time in the worst case, and the product has at most `|S| × |Q|` vertices.
 
-## 反例を再生する
+## Replaying counterexamples
 
-受理頂点 v まで親を辿り、同じ成分内で v の出辺を一本選んで v への戻り道を探す。自己ループならその一辺でよい。戻り先は **同じ積頂点** であることを確認してからモデル状態に射影する。
+Reconstruct the prefix to the accepting vertex v by following its parent links back to an initial vertex. Choose an outgoing edge of v within the same component and find a return path to v. A self-loop suffices by itself. Verify that the return is to **the same product vertex** before projecting the path onto model states.
 
-- `Path` は初期状態を含む。`states.len() == steps.len() + 1` で、各操作は直前の状態から直後の状態へ進める。
-- `Lasso` では `0 ≤ loop_start < steps.len()`、末尾の状態が `states[loop_start]` と等しい。繰り返す操作は `steps[loop_start..]`。無限語を読むときは閉じるために格納した最後の状態を重複して読まない。
-- 各辺をモデルと照合する。Stutter は後続が空のときだけ有効。観測値が等しくても状態を圧縮しない。復元に失敗した場合は `InvalidWitness`。最短反例や特定の分岐の選択は保証しない。
+- `Path` includes the initial state. It satisfies `states.len() == steps.len() + 1`, and each action takes the preceding state to the following state.
+- `Lasso` satisfies `0 ≤ loop_start < steps.len()`. Its final state equals `states[loop_start]`. Repeat the actions in `steps[loop_start..]`. When reading the infinite word, omit the final stored state used to show that the cycle closes, so it is not read twice.
+- The checker reconstructs the witness from edges already stored in the product graph and checks that the final edge returns to the same product vertex. If reconstruction fails, it returns `InvalidWitness`. The checker may choose any valid counterexample, regardless of length or branch.
+- The conformance tests replay each edge against the model. They check that `Stutter` repeats a state with an empty successor list and evaluate the original formula over the infinite path described by the prefix and cycle. Distinct model states can have the same observations.
 
-## 検証計画
+## Verification plan
 
-テスト用の独立評価器は元の式を周期列上で直接解く。閉じるための末尾を除く各位置に真偽を持ち、X は最終位置から周期入口へ戻す。U は全偽から `q ∨ (p ∧ X u)`、R は全真から `q ∧ (p ∨ X r)` を反復して安定させる。W は同じ U の式を全真から反復する。正規化コード・タブロー・SCC を共有しない。
+The independent test evaluator solves the original formula directly on a sequence with a repeating cycle. It stores a Boolean value at each position except the duplicate state that closes the cycle. X wraps from the last position to the start of the cycle. For U, start with all values false and iterate `q ∨ (p ∧ X u)` to a fixed point. For R, start with all values true and iterate `q ∧ (p ∨ X r)` to a fixed point. For W, use the same recurrence as U and start with all values true. The evaluator is independent of the checker's normalization, tableau construction, and SCC code.
 
-回帰試験では、状態数 n を 1、2、3 とし、初期状態 0 から順に n−1 まで進み、最後から任意の状態 j（0 ≤ j < n）に戻る。各状態に ∅、{p}、{q}、{p, q} のいずれかを割り当てる。同じ無限語を表す別のモデルも数えると、合計は 4 + 32 + 192 = 228 モデルになる。
+The regression tests use n = 1, 2, or 3 states. Each model advances in order from initial state 0 to state n−1 and loops from the final state to a chosen state j (0 ≤ j < n). Label each state with one of ∅, {p}, {q}, or {p, q}. Counting distinct models even when they represent the same infinite word yields 4 + 32 + 192 = 228 models.
 
-各モデルの初期位置で次の 10 式を評価する。括弧内は 228 モデル中で偽になる件数で、独立評価器の確認に使う。
+Evaluate the following 10 formulas at the initial position of each model. The counts in parentheses give the number of the 228 models in which the formula is false and serve as a check on the independent evaluator.
 
-- `X p`（114）、`F p`（34）、`G p`（194）
-- `p U q`（80）、`p W q`（74）、`¬(p W q)`（154）、`p R q`（148）
-- `G F p`（70）、`F G p`（158）、`G (p → F q)`（50）
+- `X p` (114), `F p` (34), `G p` (194)
+- `p U q` (80), `p W q` (74), `¬(p W q)` (154), `p R q` (148)
+- `G F p` (70), `F G p` (158), `G (p → F q)` (50)
 
-| 対象 | 観測する条件 |
+| Case | What to verify |
 |---|---|
-| 228 モデル × 10 式 | 各判定が独立評価に一致する。偽の総数 1,076 だけで合否を決めない。返った全反例の辺を再生し、元の式が偽になることも確認 |
-| 分岐と複数初期状態 | 一つでも違反経路があれば違反。到達不能な受理閉路は影響しない |
-| 時刻・双対・入れ子 | 初期ラベル、X p と X X p、¬(p W q)、¬(p R q)、G F p と F G p、同時応答、空の義務を含む式を比較 |
-| BA と SCC | 受理頂点の一度の訪問、非受理閉路、受理自己ループ、複数集合の交互訪問と一つだけの訪問を区別 |
-| 探索の端点 | 初期集合が空、終端補完、予算ぴったりと 1 要素超過、同じ状態への再訪、スケジュール順の変更を確認 |
-| テストの意味 | [配送例](delivery.md)の操作を一つ変えた場合と、前件が到達不能になった場合を識別 |
+| 228 models × 10 formulas | Compare each verdict with the independent evaluation. Treat the total of 1,076 false results as a cross-check. Replay every edge of each returned counterexample and verify that the original formula is false on it. |
+| Branching and multiple initial states | A single violating path is enough for a violation. Unreachable accepting cycles leave the verdict unchanged. |
+| Time, duality, and nesting | Compare formulas covering initial labels, X p and X X p, ¬(p W q), ¬(p R q), G F p and F G p, responses at the same instant, and empty obligations. |
+| BA and SCC | Distinguish a single visit to an accepting vertex, a nonaccepting cycle, an accepting self-loop, alternating visits to multiple acceptance sets, and visits to only one set. |
+| Search boundary cases | Check empty initial sets, insertion of terminal self-loops, meeting a budget exactly and exceeding it by 1 element, state revisits, and changes to scheduling order. |
+| What the tests establish | Distinguish changing one action from making the antecedent unreachable in the [delivery example](delivery.md). |
 
-Phase A では独立評価器の単独実行と適合テストのコンパイルを確認した。Phase B で実装した検査器は [適合テスト](development.md#検査器の適合テスト) で独立評価器と照合し、違反時の反例を再生する。228 モデル × 10 式の各判定も照合する。小さなモデルでの一致は任意のモデルに関する健全性・完全性の証明にはならない。
+In Phase A, the independent evaluator was run on its own and the conformance tests were compiled. The conformance tests compare the checker implemented in Phase B with the independent evaluator for every verdict across 228 models × 10 formulas and replay counterexamples for violations. Agreement on small models alone cannot prove soundness or completeness for arbitrary models. [Conformance tests](development.md#checker-conformance-tests)

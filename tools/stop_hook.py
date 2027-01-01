@@ -28,11 +28,11 @@ def main():
         print("{}")
         return
 
-    failure = "検査失敗" if result.returncode == 1 else "実行環境などのエラー"
+    failure = "a check failure" if result.returncode == 1 else "an environment or other error"
     reason = (
-        f"開発ハーネスで{failure}が発生しました（終了コード {result.returncode}）。"
-        f"{REPORT} を確認し、python3 tools/harness.py all で手動再検査してください。"
-        "解消できない場合は失敗の内容を報告してください。"
+        f"The development harness reported {failure} (exit code {result.returncode}). "
+        f"Review {REPORT} and rerun python3 tools/harness.py all manually. "
+        "Report the failure if it persists."
     )
     print(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False))
 
