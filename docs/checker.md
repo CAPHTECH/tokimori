@@ -152,6 +152,7 @@ queue = register each root once
 while queue is not empty:
     (s, q) = queue.pop_front()
     if the guard of q does not match L(s), skip this vertex
+    if q has no BA successors, skip this vertex
     for (action, t) in model successors (add a self-loop only at terminal states):
         for r in the BA successors of q:
             if (t, r) is new, store its parent and action and add it to queue

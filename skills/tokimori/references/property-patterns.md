@@ -8,7 +8,7 @@ Record the original requirement, its path quantifier, the trigger and response o
 | `P` holds at every step | `atom(P).globally()` | The initial state counts. |
 | Some execution can reach `P` | `find_state(&model, P)` | `Ok(Some(path))` establishes reachability. `Ok(None)` means no path was found in the completed search. |
 | Every execution eventually reaches `P` | `atom(P).eventually()` | An execution that avoids `P` forever violates it even if another execution reaches `P`. |
-| Whenever `P` holds, `Q` holds now or later | `atom(P).implies(atom(Q).eventually()).globally()` | A response in the same state counts. Check trigger reachability separately. |
+| Whenever `P` holds, `Q` holds now or later | `check_response(&model, P, Q)` or `atom(P).implies(atom(Q).eventually()).globally()` | A response in the same state counts. Read the trigger path separately from the verdict. |
 | Whenever `P` holds, `Q` holds strictly later | `atom(P).implies(atom(Q).eventually().next()).globally()` | A simultaneous response with no later `Q` violates it. |
 | `P` holds until `Q`, and `Q` must occur | `atom(P).until(atom(Q))` | Break it with a loop that maintains `P` but never reaches `Q`. |
 | `P` holds until `Q`, or forever if `Q` never occurs | `atom(P).weak_until(atom(Q))` | The same loop is allowed here. |

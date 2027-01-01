@@ -197,7 +197,11 @@ The request arises at time 1. The obligation to complete remains even after `Pen
 
 The delivery conformance test introduced in v0.1.0 checks the correct version, the retry fault, and the version that cannot accept a submission. Run `cargo test --test conformance delivery::` from the repository root.
 
-In v0.1.1, `python3 tools/harness.py example` also runs the four Rust tests shown above against the local Tokimori crate. It changes the retry transition in a temporary copy and translates the counterexample returned by Tokimori to a xiryu trace. The expected results for that trace are `INVALID_TRACE` against the original specification and `PROPERTY_VIOLATED` against the retry specification. The harness also checks the example JSON below against both specifications. These trace verdicts concern individual traces. See the [development harness](development.md#delivery-example) for the all-path specification checks and their expected results.
+Starting with v0.1.1, `python3 tools/harness.py example` also runs the four Rust tests shown above against the local Tokimori crate. It changes the retry transition in a temporary copy and translates the counterexample returned by Tokimori to a xiryu trace. The expected results for that trace are `INVALID_TRACE` against the original specification and `PROPERTY_VIOLATED` against the retry specification. The harness also checks the example JSON below against both specifications. These trace verdicts concern individual traces. See the [development harness](development.md#delivery-example) for the all-path specification checks and their expected results.
+
+### Inspecting the Rust result in v0.2.0
+
+Run `cargo run --example diagnostics` from the repository root to see the [diagnostics example](../examples/diagnostics.rs). It uses `check_response` to report the verdict for a similar delivery model separately from the shortest path to the trigger. The example also uses `Path::replay` and `Lasso::replay` to validate the recorded steps, `find_terminal` to look for an unexpected stop, and statistics to distinguish a completed search from one that reached its budget.
 
 ### Design-stage verification
 

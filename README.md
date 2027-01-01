@@ -12,7 +12,7 @@ Add Tokimori as a crates.io development dependency in your project's `Cargo.toml
 
 ```toml
 [dev-dependencies]
-tokimori = "0.1.1"
+tokimori = "0.2.0"
 ```
 
 If you have a Tokimori checkout alongside your Rust project, you can use a local path.
@@ -25,7 +25,7 @@ tokimori = { path = "../tokimori" }
 The following example checks that every pending job eventually completes and that the pending state can be reached. To use it in your project, put it in `tests/response.rs`, replace `fn main()` with `#[test] fn response()`, and run `cargo test`.
 
 ```rust
-use tokimori::{atom, check, find_state, Model, Verdict};
+use tokimori::{check_response, Model, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Phase {
@@ -57,14 +57,12 @@ impl Model for Job {
 }
 
 fn main() {
-    let response = atom(Phase::Pending)
-        .implies(atom(Phase::Done).eventually())
-        .globally();
+    let report = check_response(&Job, Phase::Pending, Phase::Done)
+        .expect("finish the response and trigger checks");
+    assert!(matches!(report.verdict, Verdict::Holds));
 
-    assert_eq!(check(&Job, &response), Ok(Verdict::Holds));
-    let path = find_state(&Job, Phase::Pending)
-        .expect("finish the reachability search")
-        .expect("the pending state should be reachable");
+    let path = report.trigger_path.expect("the pending state should be reachable");
+    path.replay(&Job).expect("the trigger path should replay");
     assert_eq!(path.states, vec![Phase::Pending]);
 }
 ```
@@ -73,26 +71,31 @@ fn main() {
 
 - `check` checks the property on every infinite path from every initial state. `Ok(Verdict::Holds)` means it holds, `Ok(Verdict::Violated(lasso))` gives a counterexample, and `Err(_)` means the checker could not decide.
 - A counterexample includes the initial state and the final step that closes the cycle. `lasso.loop_start` gives the cycle entry. The steps at `lasso.path.steps[lasso.loop_start..]` repeat. At states with no successors, `Step::Stutter` repeats the same observation.
-- `find_state` searches the model for a finite path to a state where a proposition holds. `Ok(None)` means the completed search found no matching state. A response property can hold vacuously if its trigger never occurs, so check trigger reachability separately when required.
-- With `check_with_limits`, you can cap model states, automaton states, product states, and product edges. `find_state_with_limits` applies only the model state limit. Limits default to unlimited. Exceeding a configured limit returns `CheckError::LimitExceeded`.
+- `check_response` checks that each trigger has a response in the same state or later. Its report contains the temporal verdict and a separate `trigger_path`. A `Holds` verdict with no trigger path means the trigger is unreachable in the model.
+- `find_state` finds a shortest path to a state where a proposition holds. `find_terminal` finds a shortest path to a state that matches a predicate and has no successors. `Ok(None)` means the completed search found no match. Use a predicate such as `|state| state != &Phase::Done` to look for unexpected stops.
+- `Path::replay` and `Lasso::replay` check the recorded steps against the model. The action type must implement `PartialEq`. Use the original formula to interpret a replayed violation.
+- `check_with_limits` caps model states, automaton states, product states, and product edges. The bounded state and terminal searches apply the model state limit. The bounded response check applies its limits to the temporal check and then the model state limit to the separate trigger search. Exceeding a limit returns `CheckError::LimitExceeded`.
+- `check_with_stats` and `find_state_with_stats` return a result and counts from that search, including partial counts on errors. The counts describe the work done on the declared model and may cover only part of it.
 
 Provide at least one initial state and a finite set of reachable states. Tokimori assumes no implicit fairness. Waiting at a nonterminal state requires an explicit transition. Search cost depends on the reachable state space, and building the automaton can take exponential time in the size of the formula.
 
 ## Try the examples
 
-Run both examples with Cargo from a source checkout.
+Run the examples with Cargo from a source checkout.
 
 ```sh
 git clone https://github.com/CAPHTECH/tokimori.git
 cd tokimori
 cargo run --example delivery
 cargo run --example mutual_exclusion
+cargo run --example diagnostics
 ```
 
 - The delivery example distinguishes success, a violation caused by indefinite retries, and vacuous truth when the system cannot accept a job.
 - The mutual exclusion example confirms that two processes never hold the lock at the same time. It also finds a counterexample in which A repeatedly acquires the lock while B keeps waiting.
+- The diagnostics example reports a response verdict alongside the trigger path, replays witnesses, locates an unexpected stop, and compares counts from completed and budget-limited searches.
 
-Counterexamples list states and actions in order. `↩ [n]` means the steps repeat from position `n`.
+The delivery and mutual exclusion examples list the states and actions of a counterexample in order. In those examples, `↩ [n]` means the steps repeat from position `n`.
 
 ## Specifications with xiryu
 

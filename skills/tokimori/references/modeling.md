@@ -5,13 +5,15 @@
 - Evaluate typed propositions in `holds`, including at time zero. If a property concerns an emitted command or event, model the relevant output and define when it is observed or cleared. A local send result establishes only what the send operation reports. Keep exploration free of external side effects.
 - Define one logical step. A rejected input with no effect and no elapsed logical time need not become an edge. Keep real waits and accepted self-loops when they are permitted. An empty successor list is terminal, and Tokimori extends it with a synthetic `Step::Stutter` self-loop. If a persisted label would misrepresent a terminal observation, settle the observation semantics before checking it.
 - Use `check(&model, &formula)` for all paths and `find_state(&model, atom)` for reachability. Both are unlimited by default. Supply a `Limits` value as the third argument to `check_with_limits` or `find_state_with_limits` for a bounded search budget. `model_states`, `automaton_states`, `product_states`, and `product_edges` default to `None`. Only `model_states` applies to `find_state_with_limits`. An exhausted budget gives `CheckError::LimitExceeded`, so report the result as incomplete.
+- Use `check_response(&model, trigger, response)` for a response verdict with separate trigger evidence. `check_response_with_limits` checks the formula first and then searches for the trigger using the model state limit. Use `find_terminal(&model, |state| ...)` to find a shortest path to a matching state with no successors. Use `find_terminal_with_limits` to bound that search by model states.
+- Use `check_with_stats(&model, &formula, limits)` and `find_state_with_stats(&model, atom, limits)` to inspect the work of a search. Report both `result` and `stats`. The state and edge counters count successful registrations. `model_transitions` counts generated real successors, including successors generated again during product expansion. Counts can be partial on an error or when a query reaches its target early.
 
 ## Runnable sensitivity fixture
 
-Requirement `QUEUE-1` says every requested job eventually completes. This fixture supplies a toy implementation and two deliberate faults for testing the model and formula. In a product test, call the product's existing transition function from the adapter. In a Rust 2021 or later project, add `tokimori = "0.1.1"` to `[dev-dependencies]`. Save this as `tests/queue_model.rs` and run `cargo test --test queue_model`.
+Requirement `QUEUE-1` says every requested job eventually completes. This fixture supplies a toy implementation and two deliberate faults for testing the model and formula. In a product test, call the product's existing transition function from the adapter. In a Rust 2021 or later project, add `tokimori = "0.2.0"` to `[dev-dependencies]`. Save this as `tests/queue_model.rs` and run `cargo test --test queue_model`.
 
 ```rust
-use tokimori::{atom, check, find_state, Model, Step, Verdict};
+use tokimori::{check_response, find_state_with_stats, find_terminal, CheckError, Limits, Model, Resource, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum State { Idle, Requested, Completed }
@@ -52,28 +54,48 @@ impl Model for Queue {
 
 #[test]
 fn queue_1_completion_and_trigger() {
-    let response = atom(State::Requested)
-        .implies(atom(State::Completed).eventually()).globally();
     let normal = Queue(Fixture::Normal);
-    assert!(matches!(check(&normal, &response).expect("QUEUE-1"), Verdict::Holds));
-    assert!(find_state(&normal, State::Requested).expect("QUEUE-1 trigger").is_some());
+    let report = check_response(&normal, State::Requested, State::Completed).expect("QUEUE-1");
+    assert!(matches!(report.verdict, Verdict::Holds));
+    let trigger = report.trigger_path.expect("a request is possible");
+    trigger.replay(&normal).expect("replay the request");
+    assert_eq!(trigger.states.last(), Some(&State::Requested));
 
     let stalled = Queue(Fixture::Stalled);
-    let Verdict::Violated(witness) = check(&stalled, &response).expect("QUEUE-1 fault") else {
+    let report = check_response(&stalled, State::Requested, State::Completed)
+        .expect("QUEUE-1 fault");
+    assert!(report.trigger_path.is_some());
+    let Verdict::Violated(witness) = report.verdict else {
         panic!("QUEUE-1 should fail on the stalled fixture");
     };
-    assert_eq!(witness.path.states.len(), witness.path.steps.len() + 1);
-    assert_eq!(witness.path.states[0], State::Idle);
-    assert!(witness.loop_start < witness.path.steps.len());
-    assert_eq!(witness.path.states.last(), Some(&witness.path.states[witness.loop_start]));
-    for (pair, step) in witness.path.states.windows(2).zip(&witness.path.steps) {
-        let Step::Action(input) = step else { panic!("stall has an enabled Tick"); };
-        assert_eq!(advance(stalled.0, pair[0], *input), Some(pair[1]));
-    }
+    witness.replay(&stalled).expect("replay the stalled cycle");
     assert!(witness.path.states[witness.loop_start..].iter().all(|s| *s == State::Requested));
 
     let disabled = Queue(Fixture::SubmissionDisabled);
-    assert!(matches!(check(&disabled, &response).expect("QUEUE-1"), Verdict::Holds));
-    assert!(find_state(&disabled, State::Requested).expect("QUEUE-1 trigger").is_none());
+    let report = check_response(&disabled, State::Requested, State::Completed)
+        .expect("QUEUE-1 disabled submission");
+    assert!(matches!(report.verdict, Verdict::Holds));
+    assert!(report.trigger_path.is_none());
+}
+
+#[test]
+fn queue_diagnostics() {
+    let disabled = Queue(Fixture::SubmissionDisabled);
+    let stop = find_terminal(&disabled, |state| state != &State::Completed)
+        .expect("search for an unexpected stop")
+        .expect("Idle is an unexpected terminal state in this fixture");
+    stop.replay(&disabled).expect("replay the unexpected stop");
+    assert_eq!(stop.states, vec![State::Idle]);
+
+    let normal = Queue(Fixture::Normal);
+    let limited = find_state_with_stats(&normal, State::Completed, Limits {
+        model_states: Some(1),
+        ..Limits::default()
+    });
+    assert!(matches!(limited.result, Err(CheckError::LimitExceeded {
+        resource: Resource::ModelStates,
+        limit: 1,
+    })));
+    assert_eq!(limited.stats.model_states, 1);
 }
 ```

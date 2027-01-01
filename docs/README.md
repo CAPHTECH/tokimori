@@ -19,6 +19,7 @@ This is the expected result for the faulty version in the [delivery design examp
 | Give an AI agent a formal specification and existing Rust code so it can write tests | [Rules for translating specifications into tests](spec-to-test.md) |
 | Set up an agent to write Tokimori tests in your Rust project | [Tokimori skill](../skills/tokimori/SKILL.md) |
 | Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
+| Inspect a response result, replay a witness, find an unexpected stop, or inspect search counts | [Runnable diagnostics example](../examples/diagnostics.rs) |
 | Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |
 | Review the regression-test models and formulas | [Verification plan](checker.md#verification-plan) |
 
@@ -56,7 +57,7 @@ xiryu verifies properties against a declared state machine. Tokimori checks the 
 
 - **Use Markdown as the source of truth.** Review formulas, code, counterexamples, and design rationale together. Keep formal specifications in their original language and use its tooling. This workflow requires no manual duplication of the same semantics in YAML.
 - **Use the typed Rust API as the common output format.** People, AI agents, and future generators use the same `Model` and `Formula`. The checker works regardless of who wrote the test. The first input format is a `.dsl` file in xiryu's `state_machine` domain. Use xiryu to verify and translate specifications. The Rust checker runs independently. [xiryu](https://caphtech.github.io/xiryu/)
-- **Check the property and the test's effectiveness separately.** A response property holds even if no request ever occurs. Test independently that a request can occur.
+- **Check the property and the test's effectiveness separately.** A response property holds even if no request ever occurs. `check_response` reports the all-path verdict and the trigger reachability result from separate searches.
 - **Return evidence when a check fails.** Report counterexamples, unreachable states, exhausted search budgets, and unsupported parts of the specification distinctly. Keep assumptions and expected results fixed when investigating a failure.
 
 ## Implementation order and completion criteria
@@ -70,4 +71,4 @@ BA stands for Büchi automaton and SCC stands for strongly connected component.
 | 3 | Use ordinary Rust tests written by AI | The correct version of the [delivery example](delivery.md) passes. The faulty version and the missing trigger are detected for different reasons. |
 | 4 | Generate functions from formal specifications as an optional future feature | Regenerate the same tests from an approved mapping and detect unsupported cases, omissions, and changes. |
 
-v0.1.0 introduced reachability and LTL checking, including conformance tests for the delivery example and comparisons with the independent evaluator. v0.1.1 adds runnable examples and checks the documented delivery example against the current library and the xiryu specifications. Automatic test generation from formal specifications is a future feature. See the [verification record](delivery.md#verification-record) for current checks and the results from the design stage.
+v0.1.0 introduced reachability and LTL checking, including conformance tests for the delivery example and comparisons with the independent evaluator. v0.1.1 added runnable examples and checks of the documented delivery example against the Rust library and the xiryu specifications. v0.2.0 adds a combined response report with a separate trigger path, public witness replay, terminal-state search, and search statistics. Automatic test generation from formal specifications is a future feature. See the [verification record](delivery.md#verification-record) for current checks and the results from the design stage.
