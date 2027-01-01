@@ -4,7 +4,7 @@
 
 ## 公開 API
 
-次は公開する型と関数の案。標準ライブラリだけで利用側を記述できる。関数の宣言はシグネチャを示し、本体と型の内部表現は省略する。
+[`src/lib.rs`](../src/lib.rs) の公開契約を示す。標準ライブラリだけで利用側を記述できる。ここにはシグネチャを記載し、探索の実装と型の内部表現は省略する。
 
 ```rust
 use std::hash::Hash;
@@ -36,20 +36,37 @@ pub enum CheckError {
     LimitExceeded { resource: Resource, limit: usize },
     InvalidWitness,
 }
+
+pub struct Limits {
+    pub model_states: Option<usize>,
+    pub automaton_states: Option<usize>,
+    pub product_states: Option<usize>,
+    pub product_edges: Option<usize>,
+}
 ```
 
 ```rust
 pub fn atom<P>(p: P) -> Formula<P>;
 pub fn check<M: Model>(model: &M, property: &Formula<M::Atom>)
     -> Result<Verdict<M::State, M::Action>, CheckError>;
+pub fn check_with_limits<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    limits: Limits,
+) -> Result<Verdict<M::State, M::Action>, CheckError>;
 pub fn find_state<M: Model>(model: &M, target: M::Atom)
     -> Result<Option<Path<M::State, M::Action>>, CheckError>;
+pub fn find_state_with_limits<M: Model>(
+    model: &M,
+    target: M::Atom,
+    limits: Limits,
+) -> Result<Option<Path<M::State, M::Action>>, CheckError>;
 ```
 
 - `Formula<P>` は命題型 P を持つ式。`atom` と定数 `Formula::truth()`、`Formula::falsity()` から、`not`、`and`、`or`、`implies`、`next`、`eventually`、`globally`、`until`、`weak_until`、`release` で合成する。各メソッドは値を消費して同型の式を返す。再利用には `clone()` を使う。
 - `find_state` はモデルだけを幅優先探索する。初期状態も対象。到達すれば `Some(経路)`、探索を完了しても到達しなければ `None`。任意の状態述語はモデルの命題として定義できる。否定式との直積ではトリガーが到達できるかを一般に判定できない。
 - `check` は無限経路の全称判定を行う。`Ok(Holds)` のみを肯定テストの成功とする。`Ok(Violated(_))` は再生可能な証拠を伴い、`Err` は未判定。診断用の型には条件付きで `Debug` を実装する。失敗するテストでは要求 ID、性質名、元の式とともに表示する。
-- 既定の関数は有限モデルの完全探索を行う。予算指定用に `Limits` を受け取る `check_with_limits` と `find_state_with_limits` を同じ探索処理に接続する案。未指定の項目には固定上限を設けない。指定数を超える新規要素の登録前にエラーを返す。既訪問の状態への辺は状態数を増やさない。到達性探索ではモデル状態数だけが対象。
+- 既定の関数は無制限で有限モデルの完全探索を行う。`check_with_limits` と `find_state_with_limits` は末尾に `Limits` を値で受け取る。`Limits::default()` はすべてのフィールドが `None` で、`None` の項目に固定上限はない。指定数を超える新規要素の登録前にエラーを返す。既訪問の状態への辺は状態数を増やさない。到達性探索ではモデル状態数だけが対象。
 
 ### モデル作者の契約
 
@@ -143,4 +160,4 @@ Holds を返す
 | 探索の端点 | 初期集合が空、終端補完、予算ぴったりと 1 要素超過、同じ状態への再訪、スケジュール順の変更を確認 |
 | テストの意味 | [配送例](delivery.md)の操作を一つ変えた場合と、前件が到達不能になった場合を識別 |
 
-この計画の検査器に関する試験は未実施。小さなモデルでの一致は任意のモデルに関する健全性・完全性の証明にはならない。
+Phase A では [独立評価器の単独実行と適合テストのコンパイル](development.md#phase-a-の検査)を確認する。探索は空のスタブで、検査器と独立評価器の一致や反例の再生は Phase B の完了条件。小さなモデルでの一致は任意のモデルに関する健全性・完全性の証明にはならない。

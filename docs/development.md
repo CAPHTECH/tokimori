@@ -6,7 +6,7 @@
 
 ## BoDD の進め方
 
-[検査器の設計](checker.md)は現時点の案で、Rust crate は未実装。これから機能ごとに境界を確定し、次の順で開発する。
+現在は検査器の Phase A。単一パッケージの Cargo workspace を置き、[公開契約と式の構築](../src/lib.rs)を固定する。探索の空スタブは [`src/engine/`](../src/engine/) に置く。[BoDD マニフェスト](../bodd.toml)では、公開契約、適合テストと起動部（`tests/conformance.rs`）、仕様と Cargo の構成を固定範囲とし、`src/engine/` だけを置き換え対象とする。
 
 1. **Phase A — 境界と適合テストを決める。** 未決事項は `[Q1]`、`[Q2]` のように明示する。型、エラー、`trait`、必要な副作用の窓口と、状態・副作用・操作順をどこで観測するかを決める。適合テストは実装から独立させ、期待値を要求や不変条件で根拠づける。テスト起動部を用意し、実装は空のスタブにとどめる。未決事項を解消し、適合テストの未実装箇所がなくなったら、固定するパス、変更対象の実装パス、基準コミットを確定する。
 2. **Phase B — 固定した境界に対して実装する。** 別の作業コンテキストで、境界、適合テスト、起動部を固定したまま対象実装だけを書く。基準コミットからの差分と未追跡ファイルを調べ、変更が対象実装に収まることを確認する。Phase A で用意した起動部で対象の適合テストを実行し、対象が 1 件以上で、実行漏れや無視がなく全件成功したことを結果で確認する。あわせて `python3 tools/harness.py rust` の成功を確認する。
@@ -16,20 +16,31 @@
 
 たとえば検査器では、[意味論](checker.md#意味論)に沿って初期状態のラベルを読み、[反例を再生する契約](checker.md#反例を再生する)に沿って周期を閉じる最後の操作まで再生できることを適合テストにする。探索アルゴリズムは実装側に置く。xiryu の要求 ID と宣言は、[仕様からテストへの変換規則](spec-to-test.md)に沿って Rust のテスト関数と観測先に結び付ける。
 
+## Phase A の検査
+
+探索を呼び出さず、適合テスト内の独立評価器を単独で実行し、適合テスト全体がコンパイルできることを確認する。
+
+```sh
+cargo test --test conformance oracle::
+cargo test --workspace --no-run
+```
+
+通常の `cargo test`、`python3 tools/harness.py rust`、`python3 tools/harness.py all` と Stop フックでは、適合テストが探索の空スタブに達して失敗する。Phase B の合格条件は未達で、適合テストの無視やゲートの免除は設けない。
+
 ## コマンド
 
 | 目的 | コマンド |
 |---|---|
 | 変更中の短い確認 | `python3 tools/harness.py --quick` |
-| 配送例と、存在する場合は本体も検査 | `python3 tools/harness.py` |
-| Rust 本体だけを検査し、未実装ならエラー | `python3 tools/harness.py rust` |
+| 配送例と Rust 本体を検査 | `python3 tools/harness.py` |
+| Rust 本体だけを検査 | `python3 tools/harness.py rust` |
 | 配送例だけを検査 | `python3 tools/harness.py example` |
 | ハーネスの回帰試験 | `python3 -B tools/test_harness.py -v` |
 | Stop フックの回帰試験 | `python3 -B tools/test_stop_hook.py -v` |
 
 引数なしは `all`。各対象に `--quick` を指定すると複雑度とカバレッジの計測を省く。結果は標準出力に JSON、失敗の説明は標準エラーにも出す。保存する場合は `target/` など追跡対象外の場所に置く。
 
-**まず `scope` と `metrics_target` を読む。** ルートに Cargo.toml がない設計段階では、`all` の `crate.status` は `not_implemented` で、測定対象は `example`。ルートに src/ があるのに Cargo.toml がなければエラーにする。Cargo.toml 追加後の `all` は配送例の通常検査と本体の詳細検査を行い、数値を合算しない。本体の合否を求める自動処理では `rust` を指定する。
+**まず `scope` と `metrics_target` を読む。** 現在の `all` は配送例の通常検査と本体の詳細検査を選び、測定対象は `crate`。数値は合算しない。ルートに Cargo.toml と src/ がない設計段階では、`all` の `crate.status` は `not_implemented` で、測定対象は `example`。ルートに src/ があるのに Cargo.toml がなければエラーにする。本体の合否を求める自動処理では `rust` を指定する。
 
 ## Codex のターン終了時に自動検査する
 

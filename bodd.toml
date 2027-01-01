@@ -1,0 +1,18 @@
+lang = "rust"
+
+[boundary]
+spec_paths = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "bodd.toml",
+  "src/lib.rs",
+  "tests/",
+  "docs/checker.md",
+  "docs/delivery.md",
+  "docs/spec-to-test.md",
+]
+
+[volatile]
+impl_paths = [
+  "src/engine/",
+]
