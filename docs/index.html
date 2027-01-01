@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Tokimori checks reachability and linear temporal logic properties of finite-state models in Rust tests.">
+  <title>Tokimori · Finite-state model checking for Rust</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f8f5ed;
+      --panel: #fffdf7;
+      --ink: #16263b;
+      --muted: #505d68;
+      --line: #dedbd1;
+      --teal: #16645b;
+      --teal-wash: #e5f1eb;
+      --red: #a03d2b;
+      --red-wash: #f8e9e1;
+      --mono: ui-monospace, 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 1rem/1.6 system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    [hidden] { display: none !important; }
+    a { color: var(--teal); text-underline-offset: .22em; }
+    a:hover { text-decoration-thickness: 2px; }
+    a:focus-visible, button:focus-visible {
+      outline: 3px solid var(--teal);
+      outline-offset: 4px;
+    }
+
+    h1, h2, h3, p, figure { margin: 0; }
+    h1, h2 { font-family: Georgia, 'Times New Roman', serif; font-weight: 500; }
+    h2 { font-size: clamp(2rem, 4vw, 3.15rem); line-height: 1.08; letter-spacing: -.04em; }
+    h3 { font-size: 1rem; line-height: 1.4; }
+    code, pre { font-family: var(--mono); }
+    code { font-size: .91em; }
+    .wrap { width: min(100% - 3rem, 72rem); margin-inline: auto; }
+
+    header { border-bottom: 1px solid var(--line); }
+    .header-inner, .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem 2rem;
+    }
+    .header-inner { min-height: 4.75rem; }
+    .brand {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: .55rem;
+      color: var(--ink);
+      font-weight: 700;
+      letter-spacing: -.025em;
+      text-decoration: none;
+    }
+    .brand svg { width: 2rem; height: 2rem; color: var(--teal); }
+    nav { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; }
+    nav a, footer a { color: var(--muted); font-size: .9rem; text-decoration: none; }
+    nav a:hover, footer a:hover { color: var(--teal); text-decoration: underline; }
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+      align-items: center;
+      gap: clamp(2rem, 6vw, 6rem);
+      padding-block: clamp(3.25rem, 11vw, 8rem);
+    }
+    .hero h1 {
+      font-size: clamp(4.1rem, 9.2vw, 7.4rem);
+      line-height: .97;
+      letter-spacing: -.074em;
+      margin-inline-start: -.07em;
+    }
+    .hero-copy > p {
+      max-width: 27rem;
+      margin-block-start: 1.45rem;
+      color: var(--muted);
+      font-size: clamp(1.07rem, 2vw, 1.24rem);
+      line-height: 1.6;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-block-start: 1.85rem; }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      gap: .64rem;
+      padding: .65rem 1.04rem;
+      min-height: 2.8rem;
+      border: 1px solid var(--line);
+      border-radius: .5rem;
+      color: var(--ink);
+      background: var(--panel);
+      font-size: .89rem;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    .button:hover { border-color: var(--teal); }
+    .button.primary { border-color: var(--teal); background: var(--teal); color: white; }
+    .button.primary:hover { background: #104d46; }
+
+    .demo {
+      min-width: 0;
+      padding: clamp(.9rem, 3vw, 1.55rem);
+      border: 1px solid var(--line);
+      border-radius: 1.12rem;
+      background: var(--panel);
+      box-shadow: 0 12px 25px rgb(55 44 30 / 5%);
+    }
+    .demo figcaption {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: .1rem .5rem;
+      font-size: .91rem;
+      font-weight: 650;
+    }
+    .demo figcaption span { color: var(--muted); font-size: .75rem; font-weight: 500; }
+    .formula {
+      margin-block: .32rem 1rem;
+      color: var(--muted);
+      font: .82rem/1.5 var(--mono);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: .85fr 1.12fr 1.18fr;
+      gap: .18rem;
+      padding: .24rem;
+      border: 1px solid #e9e5dc;
+      border-radius: .63rem;
+      background: #f2eee5;
+    }
+    .tabs button {
+      padding: .44rem .16rem;
+      border: 1px solid transparent;
+      border-radius: .42rem;
+      background: transparent;
+      color: var(--muted);
+      font: 600 clamp(.67rem, 1.45vw, .81rem)/1.35 system-ui, sans-serif;
+      cursor: pointer;
+    }
+    .tabs button:hover { color: var(--ink); }
+    .tabs [aria-selected="true"] {
+      border-color: var(--line);
+      color: var(--ink);
+      background: var(--panel);
+      box-shadow: 0 1px 2px rgb(30 24 18 / 7%);
+    }
+    .graph {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-block: .45rem .2rem;
+      overflow: visible;
+    }
+    .edge { fill: none; stroke-width: 2.25; }
+    .edge-teal { stroke: var(--teal); }
+    .edge-red { stroke: var(--red); }
+    .edge-muted { stroke: #73808a; stroke-dasharray: 5 5; }
+    .arrow-teal { fill: var(--teal); }
+    .arrow-red { fill: var(--red); }
+    .node { fill: var(--panel); stroke: #a8b6b2; stroke-width: 1.4; }
+    .node-holds { fill: var(--teal-wash); stroke: var(--teal); }
+    .node-violation { fill: var(--red-wash); stroke: var(--red); }
+    .node-label { fill: var(--ink); font: 650 17px system-ui, sans-serif; }
+    .edge-label { fill: var(--muted); font: 13.5px var(--mono); }
+    .loop-label { fill: var(--red); }
+    .outcome {
+      display: grid;
+      grid-template-columns: .58rem minmax(0, 1fr);
+      align-items: baseline;
+      gap: .08rem .63rem;
+      min-height: 4.45rem;
+      padding: .61rem .8rem;
+      border-radius: .51rem;
+      color: var(--red);
+      background: var(--red-wash);
+    }
+    .outcome[data-case="normal"] { color: var(--teal); background: var(--teal-wash); }
+    .outcome[data-case="blocked"] { color: #4d5b67; background: #eeeee8; }
+    .outcome::before {
+      content: '';
+      width: .52rem;
+      height: .52rem;
+      border-radius: 50%;
+      align-self: start;
+      margin-block-start: .47rem;
+      background: currentColor;
+    }
+    .outcome strong { font-size: .89rem; }
+    .outcome p { grid-column: 2; color: var(--ink); font-size: .81rem; line-height: 1.42; }
+
+    .guide, .specification { border-top: 1px solid var(--line); padding-block: clamp(2.6rem, 6vw, 5rem); }
+    .guide, .specification {
+      display: grid;
+      grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr);
+      gap: clamp(1.25rem, 6vw, 6rem);
+    }
+    .section-copy p { max-width: 27rem; margin-block: .9rem .75rem; color: var(--muted); }
+    .guide-commands { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 1.1rem; }
+    .guide-commands h3 { margin-block-end: .5rem; }
+    pre {
+      overflow-x: auto;
+      margin: 0;
+      padding: .78rem .94rem;
+      border: 1px solid var(--line);
+      border-radius: .52rem;
+      background: var(--panel);
+      color: var(--ink);
+      font-size: .84rem;
+      line-height: 1.7;
+    }
+    pre code { font-size: inherit; }
+    .specification > div > p { color: var(--muted); margin-block-end: .75rem; }
+    .spec-links { display: flex; flex-wrap: wrap; gap: .2rem 1.15rem; }
+    footer { border-top: 1px solid var(--line); padding-block: 1.5rem; }
+    footer p { color: var(--muted); font-size: .85rem; }
+    footer nav { gap: .25rem 1.02rem; }
+
+    @media (max-width: 48rem) {
+      .wrap { width: min(100% - 2rem, 39rem); }
+      .hero, .guide, .specification { grid-template-columns: minmax(0, 1fr); }
+      .hero { gap: 2.2rem; }
+      .hero h1 { font-size: clamp(3.85rem, 14vw, 6.25rem); }
+      .hero-copy > p { margin-block-start: 1rem; }
+      .actions { margin-block-start: 1.32rem; }
+      .header-inner { min-height: 3.75rem; }
+      .footer-inner { align-items: flex-start; flex-direction: column; }
+    }
+    @media (max-width: 25rem) {
+      .header-inner nav { gap: .25rem .7rem; }
+      .header-inner nav a { font-size: .82rem; }
+      .header-inner { gap: .5rem; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="Tokimori home">
+        <svg viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <path d="M5 22h9a9 9 0 1 0-1.7-7.6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="m9.8 12.2 2.1 4.4 4.4-2.1" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="5.6" cy="22" r="2.5" fill="#a03d2b"/>
+        </svg>
+        Tokimori
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#getting-started">Guide</a>
+        <a href="https://docs.rs/tokimori/0.1.1/tokimori/">API</a>
+        <a href="https://github.com/CAPHTECH/tokimori">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <h1 id="page-title">Tokimori</h1>
+        <p>Check reachability and linear temporal logic in Rust tests. When a property fails, replay the sequence of actions that produced the counterexample.</p>
+        <div class="actions">
+          <a class="button primary" href="#getting-started">Getting started <span aria-hidden="true">↓</span></a>
+          <a class="button" href="https://docs.rs/tokimori/0.1.1/tokimori/">API docs <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>
+
+      <figure class="demo">
+        <figcaption>Delivery example <span>Precomputed examples</span></figcaption>
+        <div class="formula" aria-label="Whenever pending, eventually done">G(Pending → F Done)</div>
+        <div class="tabs" role="tablist" aria-label="Delivery case">
+          <button id="tab-normal" type="button" role="tab" aria-controls="delivery-panel" aria-selected="false" tabindex="-1" data-case="normal">Normal</button>
+          <button id="tab-retry" type="button" role="tab" aria-controls="delivery-panel" aria-selected="true" tabindex="0" data-case="retry">Retry forever</button>
+          <button id="tab-blocked" type="button" role="tab" aria-controls="delivery-panel" aria-selected="false" tabindex="-1" data-case="blocked">Cannot accept</button>
+        </div>
+        <div id="delivery-panel" role="tabpanel" aria-labelledby="tab-retry" tabindex="0">
+          <svg class="graph" viewBox="0 0 510 233" role="img" aria-labelledby="graph-title graph-description">
+            <title id="graph-title">Delivery counterexample with an infinite retry</title>
+            <desc id="graph-description">Submit moves Idle to Pending. DeferOnce moves Pending to Retrying. Finish returns to Retrying and repeats forever.</desc>
+            <defs>
+              <marker id="teal-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4.3" markerHeight="4.3" orient="auto-start-reverse">
+                <path class="arrow-teal" d="m0 0 8 4-8 4z"/>
+              </marker>
+              <marker id="red-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4.3" markerHeight="4.3" orient="auto-start-reverse">
+                <path class="arrow-red" d="m0 0 8 4-8 4z"/>
+              </marker>
+            </defs>
+
+            <g id="graph-normal" hidden>
+              <path class="edge edge-teal" d="M112 91h77" marker-end="url(#teal-arrow)"/>
+              <path class="edge edge-teal" d="M293 91h81" marker-end="url(#teal-arrow)"/>
+              <path class="edge edge-teal" d="M237 114v22q0 16 23 38" marker-end="url(#teal-arrow)"/>
+              <path class="edge edge-teal" d="M432 114v16q0 20-77 50" marker-end="url(#teal-arrow)"/>
+              <text class="edge-label" x="150" y="79" text-anchor="middle">Submit</text>
+              <text class="edge-label" x="333" y="79" text-anchor="middle">DeferOnce</text>
+              <text class="edge-label" x="211" y="153" text-anchor="middle">Finish</text>
+              <text class="edge-label" x="437" y="160" text-anchor="middle">Finish</text>
+              <rect class="node" x="8" y="68" width="104" height="46" rx="9"/>
+              <rect class="node" x="189" y="68" width="104" height="46" rx="9"/>
+              <rect class="node" x="374" y="68" width="118" height="46" rx="9"/>
+              <rect class="node node-holds" x="253" y="174" width="104" height="45" rx="9"/>
+              <text class="node-label" x="60" y="97" text-anchor="middle">Idle</text>
+              <text class="node-label" x="241" y="97" text-anchor="middle">Pending</text>
+              <text class="node-label" x="433" y="97" text-anchor="middle">Retrying</text>
+              <text class="node-label" x="305" y="202" text-anchor="middle">Done</text>
+            </g>
+
+            <g id="graph-retry">
+              <path class="edge edge-teal" d="M112 120h77" marker-end="url(#teal-arrow)"/>
+              <path class="edge edge-teal" d="M293 120h81" marker-end="url(#teal-arrow)"/>
+              <path class="edge edge-red" d="M457 97C497 36 373 36 411 97" marker-end="url(#red-arrow)"/>
+              <text class="edge-label" x="150" y="107" text-anchor="middle">Submit</text>
+              <text class="edge-label" x="333" y="107" text-anchor="middle">DeferOnce</text>
+              <text class="edge-label loop-label" x="435" y="42" text-anchor="middle">Finish</text>
+              <rect class="node" x="8" y="97" width="104" height="46" rx="9"/>
+              <rect class="node" x="189" y="97" width="104" height="46" rx="9"/>
+              <rect class="node node-violation" x="374" y="97" width="118" height="46" rx="9"/>
+              <text class="node-label" x="60" y="126" text-anchor="middle">Idle</text>
+              <text class="node-label" x="241" y="126" text-anchor="middle">Pending</text>
+              <text class="node-label" x="433" y="126" text-anchor="middle">Retrying</text>
+            </g>
+
+            <g id="graph-blocked" hidden>
+              <path class="edge edge-muted" d="M200 120h127"/>
+              <path class="edge edge-red" d="m334 113 14 14m0-14-14 14" stroke-linecap="round"/>
+              <text class="edge-label" x="273" y="107" text-anchor="middle">Submit</text>
+              <rect class="node" x="96" y="97" width="104" height="46" rx="9"/>
+              <text class="node-label" x="148" y="126" text-anchor="middle">Idle</text>
+            </g>
+          </svg>
+          <div id="outcome" class="outcome" data-case="retry" aria-live="polite" aria-atomic="true">
+            <strong id="outcome-label">Response property violated</strong>
+            <p id="outcome-detail">Pending is reachable. Repeatedly taking Finish from Retrying never reaches Done.</p>
+          </div>
+        </div>
+      </figure>
+    </section>
+
+    <section id="getting-started" class="guide" aria-labelledby="guide-title">
+      <div class="section-copy">
+        <h2 id="guide-title">Use Tokimori in your tests</h2>
+        <p>Implement <code>Model</code> with the initial states, permitted transitions, and state predicates. Use <code>find_state</code> for reachability and <code>check</code> for properties over all paths of your model.</p>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/README.md#use-it-in-your-tests">Read a complete Rust test <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="guide-commands">
+        <div>
+          <h3>Add the development dependency</h3>
+          <pre><code>cargo add --dev tokimori@0.1.1</code></pre>
+        </div>
+        <div>
+          <h3>Run the examples and tests from source</h3>
+          <pre><code>git clone --branch v0.1.1 https://github.com/CAPHTECH/tokimori.git
+cd tokimori
+cargo run --example delivery
+cargo run --example mutual_exclusion
+cargo test</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section class="specification" aria-labelledby="specification-title">
+      <h2 id="specification-title">From a specification to a Rust test</h2>
+      <div>
+        <p>xiryu verifies properties of a declared state machine. Tokimori checks the corresponding properties over the transitions and observations you expose from your Rust code. The delivery example shows how to match initial states, enabled actions, and termination across the two checks.</p>
+        <div class="spec-links">
+          <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/docs/delivery.md">Delivery walkthrough</a>
+          <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/docs/README.md">Design overview</a>
+          <a href="https://caphtech.github.io/xiryu/">xiryu</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <p>Tokimori · v0.1.1</p>
+      <nav aria-label="Project links">
+        <a href="https://github.com/CAPHTECH/tokimori">GitHub</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/README.md">README</a>
+        <a href="https://docs.rs/tokimori/0.1.1/tokimori/">Docs.rs</a>
+        <a href="https://crates.io/crates/tokimori">crates.io</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/LICENSE-MIT">MIT</a>
+        <a href="https://github.com/CAPHTECH/tokimori/blob/v0.1.1/LICENSE-APACHE">Apache 2.0</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    const cases = {
+      normal: {
+        title: 'Delivery model with direct completion and one retry',
+        description: 'Submit moves Idle to Pending. Finish can reach Done directly from Pending. DeferOnce moves Pending to Retrying, where Finish goes to Done.',
+        result: 'Response property holds',
+        detail: 'Pending is reachable. Both the direct route and the retry route reach Done.'
+      },
+      retry: {
+        title: 'Delivery counterexample with an infinite retry',
+        description: 'Submit moves Idle to Pending. DeferOnce moves Pending to Retrying. Finish returns to Retrying and repeats forever.',
+        result: 'Response property violated',
+        detail: 'Pending is reachable. Repeatedly taking Finish from Retrying never reaches Done.'
+      },
+      blocked: {
+        title: 'Delivery model with submission disabled',
+        description: 'The model starts in Idle. Submit is rejected, and no transition reaches Pending.',
+        result: 'Response property holds vacuously',
+        detail: 'Submit is rejected, so Pending is unreachable and the obligation never arises.'
+      }
+    };
+
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    const panel = document.getElementById('delivery-panel');
+    const graphTitle = document.getElementById('graph-title');
+    const graphDescription = document.getElementById('graph-description');
+    const outcome = document.getElementById('outcome');
+    const outcomeLabel = document.getElementById('outcome-label');
+    const outcomeDetail = document.getElementById('outcome-detail');
+
+    function selectTab(tab) {
+      const selectedCase = tab.dataset.case;
+      const active = cases[selectedCase];
+
+      for (const option of tabs) {
+        const selected = option === tab;
+        option.setAttribute('aria-selected', String(selected));
+        option.tabIndex = selected ? 0 : -1;
+        document.getElementById('graph-' + option.dataset.case).toggleAttribute('hidden', !selected);
+      }
+
+      panel.setAttribute('aria-labelledby', tab.id);
+      graphTitle.textContent = active.title;
+      graphDescription.textContent = active.description;
+      outcome.dataset.case = selectedCase;
+      outcomeLabel.textContent = active.result;
+      outcomeDetail.textContent = active.detail;
+    }
+
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', event => {
+        const index = tabs.indexOf(tab);
+        const destinations = {
+          ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length,
+          Home: 0,
+          End: tabs.length - 1
+        };
+        const destination = destinations[event.key];
+        if (destination === undefined) return;
+
+        event.preventDefault();
+        const next = tabs[destination];
+        selectTab(next);
+        next.focus();
+      });
+    }
+  </script>
+</body>
+</html>
