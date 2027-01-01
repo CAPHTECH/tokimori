@@ -1,4 +1,4 @@
-use std::{collections::HashMap, hash::Hash};
+use std::{cell::RefCell, collections::HashMap, hash::Hash};
 
 use crate::{
     atom, CheckError, CheckOptions, FairResponseReport, FairTrigger, FairVerdict, Fairness,
@@ -26,10 +26,11 @@ pub(crate) fn check_with_options<M: Model>(
     property: &Formula<M::Atom>,
     options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    let search = |property: &Formula<M::Atom>| find_violation(model, property, &options).result;
     check_executions::<M>(
-        property,
+        search(property)?,
         options.terminal == TerminalSemantics::InfinitePathsOnly,
-        |property| find_violation(model, property, &options).result,
+        search,
     )
 }
 
@@ -66,20 +67,20 @@ where
         || fairness
             .iter()
             .any(|assumption| matches!(assumption, Fairness::Justice(_)));
-    check_executions::<M>(property, check_existence, |property| {
-        find_fair_violation(model, property, fairness, &options)
-    })
+    let search =
+        |property: &Formula<M::Atom>| find_fair_violation(model, property, fairness, &options);
+    check_executions::<M>(search(property)?, check_existence, search)
 }
 
 fn check_executions<M: Model>(
-    property: &Formula<M::Atom>,
+    violation: Violation<M>,
     check_existence: bool,
-    search: impl Fn(&Formula<M::Atom>) -> Result<Violation<M>, CheckError>,
+    find_execution: impl FnOnce(&Formula<M::Atom>) -> Result<Violation<M>, CheckError>,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
-    if let Some(witness) = search(property)? {
+    if let Some(witness) = violation {
         return Ok(FairVerdict::Violated(witness));
     }
-    if check_existence && search(&Formula::falsity())?.is_none() {
+    if check_existence && find_execution(&Formula::falsity())?.is_none() {
         return Ok(FairVerdict::NoFairExecutions);
     }
     Ok(FairVerdict::Holds)
@@ -400,49 +401,121 @@ pub(crate) fn find_state_with_stats<M: Model>(
     })
 }
 
+type SuccessorLists<M> =
+    HashMap<<M as Model>::State, Vec<(<M as Model>::Action, <M as Model>::State)>>;
+
 pub(crate) struct SuccessorCache<M: Model> {
-    _model_type: std::cell::RefCell<std::marker::PhantomData<M>>,
+    lists: RefCell<SuccessorLists<M>>,
 }
 
 impl<M: Model> SuccessorCache<M> {
     pub(crate) fn new() -> Self {
-        todo!("implement successor cache construction")
+        Self {
+            lists: RefCell::new(HashMap::new()),
+        }
     }
 
     pub(crate) fn clear(&mut self) {
-        todo!("implement successor cache clearing")
+        self.lists.get_mut().clear();
     }
 
     pub(crate) fn cached_states(&self) -> usize {
-        todo!("implement successor cache state count")
+        self.lists.borrow().len()
     }
 
-    pub(crate) fn get(&self, _model: &M, _state: &M::State) -> Vec<(M::Action, M::State)> {
-        todo!("implement successor list reuse")
+    pub(crate) fn get(&self, model: &M, state: &M::State) -> Vec<(M::Action, M::State)> {
+        if let Some(list) = self.lists.borrow().get(state) {
+            return list.clone();
+        }
+        let list = model.successors(state);
+        self.lists.borrow_mut().insert(state.clone(), list.clone());
+        list
     }
 }
 
 pub(crate) fn check_minimized<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
+    model: &M,
+    property: &Formula<M::Atom>,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    todo!("implement shortest accepting product lasso search")
+    let violation = find_minimized_violation(model, property, &CheckOptions::default())?;
+    Ok(violation.map_or(Verdict::Holds, Verdict::Violated))
 }
 
 pub(crate) fn check_minimized_with_options<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _options: CheckOptions,
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
-    todo!("implement shortest accepting product lasso search with options")
+    check_executions::<M>(
+        find_minimized_violation(model, property, &options)?,
+        options.terminal == TerminalSemantics::InfinitePathsOnly,
+        |property| find_violation(model, property, &options).result,
+    )
+}
+
+fn find_minimized_violation<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: &CheckOptions,
+) -> Result<Violation<M>, CheckError> {
+    search_with_automaton(
+        model,
+        property,
+        &options.limits,
+        |states, automaton, stats| {
+            product::find_minimized_violation(model, states, automaton, options, stats)
+        },
+    )
+    .result
 }
 
 pub(crate) fn compact_lasso<M: Model>(
-    _lasso: &Lasso<M::State, M::Action>,
-    _model: &M,
+    lasso: &Lasso<M::State, M::Action>,
+    model: &M,
 ) -> Result<Lasso<M::State, M::Action>, ReplayError>
 where
     M::Action: Eq,
 {
-    todo!("implement lasso compaction")
+    replay_lasso(lasso, model)?;
+    let Path { states, steps } = &lasso.path;
+    let same_symbol =
+        |left: usize, right: usize| states[left] == states[right] && steps[left] == steps[right];
+    let start = lasso.loop_start;
+    let period = least_period(steps.len() - start, |left, right| {
+        same_symbol(start + left, start + right)
+    });
+
+    let mut loop_start = start;
+    while loop_start > 0 && same_symbol(loop_start - 1, loop_start - 1 + period) {
+        loop_start -= 1;
+    }
+    let end = loop_start + period;
+    Ok(Lasso {
+        path: Path {
+            states: states[..=end].to_vec(),
+            steps: steps[..end].to_vec(),
+        },
+        loop_start,
+    })
+}
+
+fn least_period(length: usize, same_symbol: impl Fn(usize, usize) -> bool) -> usize {
+    // The KMP prefix table records the longest proper prefix that is also a suffix.
+    let mut borders = vec![0; length];
+    for index in 1..length {
+        let mut matched = borders[index - 1];
+        while matched > 0 && !same_symbol(index, matched) {
+            matched = borders[matched - 1];
+        }
+        if same_symbol(index, matched) {
+            matched += 1;
+        }
+        borders[index] = matched;
+    }
+    let period = length - borders[length - 1];
+    if length.is_multiple_of(period) {
+        period
+    } else {
+        length
+    }
 }

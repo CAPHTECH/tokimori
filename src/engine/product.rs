@@ -11,6 +11,7 @@ use super::{automaton::Automaton, ensure_room, ModelStates, Violation};
 use crate::Verdict;
 
 mod fair;
+mod minimize;
 
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,17 @@ pub(super) fn find_violation<M: Model>(
             },
         )
         .transpose()
+}
+
+pub(super) fn find_minimized_violation<M: Model>(
+    model: &M,
+    states: &mut ModelStates<M::State>,
+    automaton: &Automaton<&M::Atom>,
+    options: &CheckOptions,
+    stats: &mut SearchStats,
+) -> Result<Violation<M>, CheckError> {
+    let product = Product::build_with_stats(model, states, automaton, options, stats)?;
+    product.shortest_witness(states, automaton)
 }
 
 pub(super) fn find_fair_violation<M: Model>(
