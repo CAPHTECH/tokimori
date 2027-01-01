@@ -1,17 +1,89 @@
-use crate::{CheckError, Formula, Limits, Model, SearchResult, Verdict};
+use std::{collections::HashMap, hash::Hash};
+
+use crate::{CheckError, Formula, Limits, Model, Path, Resource, SearchResult, Step, Verdict};
+
+mod automaton;
+mod product;
 
 pub(crate) fn check<M: Model>(
-    _model: &M,
-    _property: &Formula<M::Atom>,
-    _limits: Limits,
+    model: &M,
+    property: &Formula<M::Atom>,
+    limits: Limits,
 ) -> Result<Verdict<M::State, M::Action>, CheckError> {
-    todo!("無限経路の検査は Phase B で実装する")
+    let mut states = ModelStates::from_initial(model.initial(), limits.model_states)?;
+    let automaton = automaton::Automaton::from_negated(property, limits.automaton_states)?;
+    product::check(model, &mut states, &automaton, &limits)
 }
 
-pub(crate) fn find_state<M: Model>(
-    _model: &M,
-    _target: M::Atom,
-    _limits: Limits,
-) -> SearchResult<M> {
-    todo!("到達性探索は Phase B で実装する")
+pub(crate) fn find_state<M: Model>(model: &M, target: M::Atom, limits: Limits) -> SearchResult<M> {
+    let mut states = ModelStates::from_initial(model.initial(), limits.model_states)?;
+    let mut parents: Vec<Option<(usize, M::Action)>> = vec![None; states.values.len()];
+    let mut current = 0;
+    while current < states.values.len() {
+        let state = &states.values[current];
+        if model.holds(state, &target) {
+            let mut states_on_path = vec![state.clone()];
+            let mut steps = Vec::new();
+            while let Some((parent, action)) = &parents[current] {
+                steps.push(Step::Action(action.clone()));
+                current = *parent;
+                states_on_path.push(states.values[current].clone());
+            }
+            states_on_path.reverse();
+            steps.reverse();
+            return Ok(Some(Path {
+                states: states_on_path,
+                steps,
+            }));
+        }
+        for (action, successor) in model.successors(state) {
+            let successor = states.register(successor)?;
+            if successor == parents.len() {
+                parents.push(Some((current, action)));
+            }
+        }
+        current += 1;
+    }
+    Ok(None)
+}
+
+fn ensure_room(count: usize, limit: Option<usize>, resource: Resource) -> Result<(), CheckError> {
+    if let Some(limit) = limit.filter(|&limit| count >= limit) {
+        return Err(CheckError::LimitExceeded { resource, limit });
+    }
+    Ok(())
+}
+
+struct ModelStates<S> {
+    values: Vec<S>,
+    ids: HashMap<S, usize>,
+    limit: Option<usize>,
+}
+
+impl<S: Clone + Eq + Hash> ModelStates<S> {
+    fn from_initial(initial: Vec<S>, limit: Option<usize>) -> Result<Self, CheckError> {
+        if initial.is_empty() {
+            return Err(CheckError::EmptyInitial);
+        }
+        let mut states = Self {
+            values: Vec::new(),
+            ids: HashMap::new(),
+            limit,
+        };
+        for state in initial {
+            states.register(state)?;
+        }
+        Ok(states)
+    }
+
+    fn register(&mut self, state: S) -> Result<usize, CheckError> {
+        if let Some(&id) = self.ids.get(&state) {
+            return Ok(id);
+        }
+        let id = self.values.len();
+        ensure_room(id, self.limit, Resource::ModelStates)?;
+        self.ids.insert(state.clone(), id);
+        self.values.push(state);
+        Ok(id)
+    }
 }
