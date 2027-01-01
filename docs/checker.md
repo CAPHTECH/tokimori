@@ -19,6 +19,14 @@ pub trait Model {
     fn holds(&self, s: &Self::State, atom: &Self::Atom) -> bool;
 }
 
+pub struct CachedModel<'m, M: Model> { /* private fields */ }
+
+impl<'m, M: Model> CachedModel<'m, M> {
+    pub fn new(model: &'m M) -> Self;
+    pub fn clear(&mut self);
+    pub fn cached_states(&self) -> usize;
+}
+
 pub enum Step<A> { Action(A), Stutter }
 pub struct Path<S, A> {
     pub states: Vec<S>,
@@ -66,6 +74,13 @@ pub fn check_with_options<M: Model>(
     property: &Formula<M::Atom>,
     options: CheckOptions,
 ) -> Result<FairVerdict<M::State, M::Action>, CheckError>;
+pub fn check_minimized<M: Model>(model: &M, property: &Formula<M::Atom>)
+    -> Result<Verdict<M::State, M::Action>, CheckError>;
+pub fn check_minimized_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError>;
 pub fn check_fair<M: Model>(
     model: &M,
     property: &Formula<M::Atom>,
@@ -109,6 +124,18 @@ pub fn find_state_with_limits<M: Model>(
 
 Use `check_with_options` for an ordinary check and `check_fair_with_options` for an explicit fairness list. Both return `FairVerdict`. With no assumptions, the fair function gives the same verdict, witness and errors as the ordinary function with the same inputs. The ordinary function accepts actions that implement `Clone` alone. If every execution ends in a finite dead end, `InfinitePathsOnly` yields `NoFairExecutions` even without fairness assumptions. `Holds` requires at least one eligible execution. Reachability and terminal searches use the underlying model, so they still report raw paths to terminal states.
 
+### Shortest product counterexamples
+
+`check_minimized` checks the same property as `check` with terminal stuttering and unlimited search. `check_minimized_with_options` uses the same verdicts, limits, and terminal policies as `check_with_options`, including its separate existence check with a fresh budget under `InfinitePathsOnly`. An error in either search leaves the result inconclusive. Both functions accept an action type that implements `Clone` alone and search without fairness assumptions.
+
+A returned violation minimizes the number of edges in the prefix plus the nonempty cycle of an accepting lasso in the reachable product of the model and the Büchi automaton for the negated formula. This count includes the closing edge and any terminal stutters. The entry may be any product vertex, provided the repeated walk visits an accepting product vertex. Any shortest lasso may be returned when several have equal length. The closing edge must return to the cycle entry in both product coordinates. The public witness contains the projection to model states and steps, so the shortest product lasso can be longer than a shortest violating model lasso. For example, the automaton for the negation of `Formula::falsity()` starts at a transient true node before entering the accepting empty node. Even a one-state model with a self-loop needs one prefix edge and one cycle edge in that product.
+
+### Reusing model successors
+
+`CachedModel::new(&model)` wraps a stable model and implements `Model` with the same associated types and bounds. Use the same wrapper across searches or replays to reuse successor lists. Each distinct state requested through `successors` computes its list once until `clear`, including empty lists for terminal states. Each call returns its own vector with the original order, actions, destinations, and duplicates. `cached_states` counts these lists. `initial` and `holds` are delegated on every call.
+
+The cache stores successor lists only. Each search constructs its own automaton and product, starts with its configured limits, and collects its own statistics. A search counts the full list returned by the wrapper each time it requests successors, even on a cache hit. Entries computed during a search that returns an error remain available to later searches. The wrapper copies the list on every cache hit and retains every cached list until cleared or dropped. It uses interior mutability and is not `Sync`.
+
 ### Fairness-aware checks
 
 `check_fair` and `check_fair_with_limits` check the property on infinite executions from all initial states that satisfy every supplied assumption. An empty list gives the same outcome as the corresponding ordinary check, with the same witness and errors. The fair checks require `Eq` on action values.
@@ -140,6 +167,8 @@ The diagnostic API is additive. Existing temporal checks and model searches reta
 - `Path::replay(&self, &model)` checks the path length first, then its initial state and every action with its destination. A zero-step path can be valid. A stutter requires unchanged state and no real successors. `Lasso::replay(&self, &model)` checks every path step through the closing action before checking that the zero-based loop index selects a nonempty cycle and the final state equals the loop entry. Replay compares actions by equality. A successful replay establishes that the path is allowed by the model. Evaluating a temporal formula on the replayed infinite word is a separate check.
 
 `ReplayError` distinguishes `InvalidLength`, `InvalidInitial`, `InvalidStep { index }`, `InvalidStutter { index }`, `InvalidLoopStart { index }`, and `LoopNotClosed`. Action and stutter errors use zero-based step indices. An invalid loop index reports the supplied index.
+
+`Lasso::compact(&self, &model)` first replays the supplied lasso through its closing step and returns the same error if replay fails. If valid, it minimizes the total number of recorded steps among representations of the same infinite sequence of `(source state, step)` pairs, starting at time zero. It may reduce the repeated word to a shorter period, move the cycle entry earlier, and rotate the period to match the new entry. Compaction requires action equality and preserves every action and synthetic stutter in the represented execution. The identical infinite execution preserves both LTL truth and any fairness it satisfies in the supplied model. Use the shortest product check to select a different counterexample.
 
 Use both fields of a response report when the requirement also requires the trigger to be possible.
 
@@ -242,6 +271,10 @@ return no violation
 - Each transition consumes 1 label at its source. A branch ends when the BA has no transition. Only terminal states of the model get synthetic self-loops, and only under `Stutter`. Dead ends in the BA or product graph remain dead ends. A BA with no initial states can represent the empty language.
 - Key visited vertices by the model state and BA state, including the acceptance set index. Use `holds` to check the positive and negative propositions in the guard without constructing the power set of all propositions.
 - The initial release keeps adjacency lists for the reachable subgraph and finds strongly connected components (SCCs) with an iterative implementation of Kosaraju's algorithm. Storing reverse edges lets the implementation separate search from counterexample reconstruction. After graph construction, time and space are both `O(|V| + |E|)`. Converting a formula takes exponential time in the worst case, and the product has at most `|S| × |Q|` vertices.
+
+### Finding a shortest accepting product lasso
+
+In the reachable product, breadth-first parent links give a shortest prefix from any initial vertex to each possible loop entry. For every entry, search for a shortest nonempty walk returning to it that visits an accepting vertex. Breadth-first search can carry a bit recording whether acceptance has been seen and recognize a return only after taking an edge. The bit also accounts for acceptance at the loop entry. Compare the sum of prefix and cycle lengths across all entries. Exploring both values of the bit allows the shortest accepting walk to visit a vertex before and after acceptance. Use complete product edges for reconstruction to keep their original actions when several edges share a destination. After product construction, this takes `O(V(V + E))` time and `O(V + E)` space for `V` reachable vertices and `E` edges.
 
 ### Searching the product under fairness assumptions
 

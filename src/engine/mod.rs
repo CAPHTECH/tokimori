@@ -399,3 +399,50 @@ pub(crate) fn find_state_with_stats<M: Model>(
         search_model(model, SearchTarget::Atom(target), states, stats)
     })
 }
+
+pub(crate) struct SuccessorCache<M: Model> {
+    _model_type: std::cell::RefCell<std::marker::PhantomData<M>>,
+}
+
+impl<M: Model> SuccessorCache<M> {
+    pub(crate) fn new() -> Self {
+        todo!("implement successor cache construction")
+    }
+
+    pub(crate) fn clear(&mut self) {
+        todo!("implement successor cache clearing")
+    }
+
+    pub(crate) fn cached_states(&self) -> usize {
+        todo!("implement successor cache state count")
+    }
+
+    pub(crate) fn get(&self, _model: &M, _state: &M::State) -> Vec<(M::Action, M::State)> {
+        todo!("implement successor list reuse")
+    }
+}
+
+pub(crate) fn check_minimized<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+) -> Result<Verdict<M::State, M::Action>, CheckError> {
+    todo!("implement shortest accepting product lasso search")
+}
+
+pub(crate) fn check_minimized_with_options<M: Model>(
+    _model: &M,
+    _property: &Formula<M::Atom>,
+    _options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    todo!("implement shortest accepting product lasso search with options")
+}
+
+pub(crate) fn compact_lasso<M: Model>(
+    _lasso: &Lasso<M::State, M::Action>,
+    _model: &M,
+) -> Result<Lasso<M::State, M::Action>, ReplayError>
+where
+    M::Action: Eq,
+{
+    todo!("implement lasso compaction")
+}

@@ -30,6 +30,60 @@ pub trait Model {
     fn holds(&self, s: &Self::State, atom: &Self::Atom) -> bool;
 }
 
+/// A model wrapper that reuses successor lists across searches and replays.
+///
+/// The wrapped model must remain stable while cached lists are in use. The wrapper calls
+/// [`Model::successors`] lazily once per distinct requested state until the cache is cleared.
+/// It caches empty lists and returns every entry in the model's original order. Initial states
+/// and proposition observations are read directly from the model on each call.
+///
+/// The cache retains one list per cached state and clones that list on each hit. A search
+/// error leaves cached lists available for reuse. Each search has its own limits and counts
+/// every list it receives in its statistics, including cache hits. The wrapper uses interior
+/// mutability and does not implement [`Sync`].
+pub struct CachedModel<'m, M: Model> {
+    model: &'m M,
+    successors: engine::SuccessorCache<M>,
+}
+
+impl<'m, M: Model> CachedModel<'m, M> {
+    /// Wraps a model with an empty successor cache.
+    pub fn new(model: &'m M) -> Self {
+        Self {
+            model,
+            successors: engine::SuccessorCache::new(),
+        }
+    }
+
+    /// Discards all cached successor lists.
+    pub fn clear(&mut self) {
+        self.successors.clear();
+    }
+
+    /// Returns the number of cached states, including states with empty successor lists.
+    pub fn cached_states(&self) -> usize {
+        self.successors.cached_states()
+    }
+}
+
+impl<M: Model> Model for CachedModel<'_, M> {
+    type State = M::State;
+    type Action = M::Action;
+    type Atom = M::Atom;
+
+    fn initial(&self) -> Vec<Self::State> {
+        self.model.initial()
+    }
+
+    fn successors(&self, state: &Self::State) -> Vec<(Self::Action, Self::State)> {
+        self.successors.get(self.model, state)
+    }
+
+    fn holds(&self, state: &Self::State, atom: &Self::Atom) -> bool {
+        self.model.holds(state, atom)
+    }
+}
+
 /// A single step along a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step<A> {
@@ -299,6 +353,32 @@ pub fn check_with_options<M: Model>(
     engine::check_with_options(model, property, options)
 }
 
+/// Runs an unlimited check with terminal stuttering and a shortest accepting product lasso.
+///
+/// Minimizes the total prefix and nonempty cycle length in product edges, including the closing
+/// edge. The product pairs model states with Büchi automaton states. Equal-length witnesses are
+/// interchangeable, and a shortest witness in the product may have a shorter representation
+/// after projection onto the model. For a reachable product of `V` vertices and `E` edges,
+/// the search after graph construction takes `O(V(V + E))` time and `O(V + E)` space.
+/// This check assumes no fairness. Use [`Lasso::compact`] to shorten an existing fair witness.
+pub fn check_minimized<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+) -> Result<Verdict<M::State, M::Action>, CheckError> {
+    engine::check_minimized(model, property)
+}
+
+/// Runs [`check_minimized`] with the selected terminal policy and search limits.
+///
+/// Uses the same eligibility, existence check, and error semantics as [`check_with_options`].
+pub fn check_minimized_with_options<M: Model>(
+    model: &M,
+    property: &Formula<M::Atom>,
+    options: CheckOptions,
+) -> Result<FairVerdict<M::State, M::Action>, CheckError> {
+    engine::check_minimized_with_options(model, property, options)
+}
+
 /// Checks a property over infinite executions that satisfy every supplied fairness assumption.
 ///
 /// The search is unlimited. A real outgoing action enables an equal action, regardless of
@@ -556,6 +636,20 @@ impl<S, A> Lasso<S, A> {
         A: PartialEq,
     {
         engine::replay_lasso(self, model)
+    }
+
+    /// Replays the original lasso, then returns a shortest representation of the same infinite
+    /// sequence of source states and steps.
+    ///
+    /// The result can shorten the prefix and reduce or rotate the cycle. It preserves the
+    /// represented execution, including action choices, and can also compact a fair witness.
+    /// Invalid input returns the same error as [`Lasso::replay`].
+    pub fn compact<M>(&self, model: &M) -> Result<Self, ReplayError>
+    where
+        M: Model<State = S, Action = A>,
+        A: Eq,
+    {
+        engine::compact_lasso(self, model)
     }
 }
 
