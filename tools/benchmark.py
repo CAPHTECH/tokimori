@@ -49,7 +49,7 @@ def run(command):
     return subprocess.check_output(command, cwd=ROOT, text=True).strip()
 
 
-def build(work, source, host):
+def build(work, source, host, program=Path(__file__).with_suffix(".rs")):
     src = work / "src"
     src.mkdir()
     (work / "Cargo.toml").write_text(
@@ -58,7 +58,7 @@ def build(work, source, host):
         f'tokimori.path = {json.dumps(str(source), ensure_ascii=False)}\n',
         encoding="utf-8",
     )
-    (src / "main.rs").write_bytes(Path(__file__).with_suffix(".rs").read_bytes())
+    (src / "main.rs").write_bytes(program.read_bytes())
     run([
         "cargo", "build", "--release", "--offline", "--quiet",
         "--manifest-path", work / "Cargo.toml",
@@ -82,7 +82,7 @@ def decode(output):
     return verdict, int(elapsed), int(peak_rss), dict(zip(COUNT_FIELDS, map(int, counts), strict=True))
 
 
-def measure(command):
+def measure(command, decoder=decode):
     started = perf_counter_ns()
     with subprocess.Popen(command, text=True, stdout=subprocess.PIPE) as process:
         output = process.stdout.read()
@@ -91,7 +91,7 @@ def measure(command):
     wall_ns = perf_counter_ns() - started
     if process.returncode:
         raise subprocess.CalledProcessError(process.returncode, command)
-    verdict, check_ns, peak_rss_kib, counts = decode(output)
+    verdict, check_ns, peak_rss_kib, counts = decoder(output)
     # On macOS wait4 returns peak RSS in bytes. On Linux use the child's VmHWM.
     if sys.platform == "darwin":
         peak_rss_kib = usage.ru_maxrss / 1024

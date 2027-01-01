@@ -58,3 +58,42 @@ Dropping the map alone lowered peak RSS by 6.4% to 13.2%. The combined checker l
 The combined checker's median wall time increased on the two linear workloads relative to the second baseline, by 17.3% for `linear-small` and 14.9% for `linear-large`. Those medians both fall between the two unmodified runs, which measured 13.32 and 10.99 ms for `linear-small`, and 114.71 and 84.61 ms for `linear-large`. Wall time varied by workload and between runs.
 
 Two independent patches were also measured. Using `HashMap::entry` to avoid a second lookup during product registration gave mixed timings when run order was reversed and peak RSS remained within 96 KiB of baseline. Reusing the DFS stacks across roots in both SCC passes gave mixed wall times and comparable RSS. The measured benefit supporting ID-map release is lower peak memory.
+
+## Reusing successors across properties
+
+Run the comparison from the Tokimori checkout on Linux or macOS.
+
+```bash
+python3 -B tools/bench_reuse.py --label "$(git rev-parse --short HEAD)" \
+    --states 40000 --work-rounds 256 --warmups 2 --samples 7
+```
+
+Each process checks four ordinary LTL properties in order on the same model with default limits and terminal stuttering. The states are numbered from zero through `End`. Each real action advances by one to four states without passing `End`, which is terminal. Every path reaches `End`, and a path can skip `Midpoint` at state `(states - 1) / 2` using integer division.
+
+| Property | Expected verdict | Reason |
+|---|---|---|
+| `F End` | Holds | Every real transition advances, and every path reaches `End`. |
+| `G(End -> X End)` | Holds | `End` repeats after termination. |
+| `G(!End)` | Violated | A path reaches `End`. |
+| `F Midpoint` | Violated | A path skips `Midpoint`. |
+
+The `uncached` variant passes the model directly to each check. The `cached` variant starts with one empty `CachedModel` and reuses it for all four checks. Both run on the same graph. The cheap workload enumerates successors directly. The costly workload adds the specified rounds of deterministic CPU work to each underlying `successors` call. The extra work does not affect transitions or labels.
+
+A separate verification process compares the complete reports, including search statistics and witnesses, and replays the witnesses on the original model through their closing steps. It checks that each witness visits `End` or skips `Midpoint` as its property requires. It records successor calls before replay and requires one underlying call per state with the cache. Each sample must reproduce the expected verdict sequence and successor counts.
+
+The JSON records individual samples and medians for check time, process wall time, and peak RSS. `check_ms` spans cache construction when used and the four searches. `wall_ms` covers the whole child process. Compile, verification, and warmups are excluded from the medians. Each variant and sample runs in a fresh release-mode process. Peak RSS uses `VmHWM` on Linux and `wait4` on macOS. `successor_calls` counts actual calls to the model using a `Cell`; `cached_states` counts retained successor lists, including the empty list at `End`. The results characterize this graph, property order, and successor cost.
+
+### Linux results for v0.6.0
+
+The checker at `8819d69` was measured on Linux x86-64 6.12.122 with an AMD Ryzen 9 9955HX, Rust 1.99.1 (`58cf8f9c3`, LLVM 23.1.1), and Cargo 1.99.1 (`5f94df478`). Both runs used 40,000 states, two warmups, and seven measured processes per variant and workload. The 1024-round workload used a separate run with `--work-rounds 1024`. The reports agreed for all four properties, and both counterexamples replayed on the original model in both variants.
+
+| Workload | Variant | Successor calls | Cached states | Check time (ms) | Wall time (ms) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|---:|---:|
+| Cheap | Uncached | 160,001 | 0 | 113.36 | 115.72 | 31.16 |
+| Cheap | Cached | 40,000 | 40,000 | 159.94 | 163.14 | 42.97 |
+| 256 work rounds | Uncached | 160,001 | 0 | 167.04 | 169.49 | 31.17 |
+| 256 work rounds | Cached | 40,000 | 40,000 | 169.10 | 172.33 | 42.65 |
+| 1024 work rounds | Uncached | 160,001 | 0 | 270.01 | 272.28 | 31.14 |
+| 1024 work rounds | Cached | 40,000 | 40,000 | 200.77 | 204.10 | 42.81 |
+
+Caching reduced calls to the underlying model by 75% at each cost. The cheap workload took 41.0% longer in median wall time with caching. Its repeat in the second run took 117.64 ms uncached and 153.90 ms cached. With 256 work rounds, the wall time medians were 1.7% apart and the sample ranges overlapped. With 1024 rounds, the cache lowered median wall time by 25.0%. Retaining the successor lists raised median peak RSS by 11.5–11.8 MiB. The savings from fewer successor calls depend on the cost of generating each list relative to the cost of cache lookups and list cloning.

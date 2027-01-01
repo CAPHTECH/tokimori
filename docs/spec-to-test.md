@@ -90,6 +90,7 @@ Expect `FairVerdict::Holds` only if the selected policy and assumptions admit an
 - Confirm that a reviewer can trace the requirement ID and source declaration to the test function, and trace a failure back to the original formula and the observations used. Handle each property separately when a requirement contains more than one.
 - Alongside the correct example, try one minimal implementation change that a weak test might overlook. Change the relevant branch and check that the intended test fails for the expected reason. Keep the change confined to a verification copy.
 - Count only completed checks with a successful verdict as successes. Replay the counterexample's actions against the system under test. Check the initial state, the result of every action, the return from the final state to the period entry, and the proposition values.
+- Use `Lasso::compact` to shorten the recording of a replayable witness while preserving its execution and any fairness it satisfies. For a temporal check without fairness assumptions, `check_minimized` or `check_minimized_with_options` can select a shortest witness in the model–automaton product. Keep the formula, terminal policy, and assumptions from the original check. [Checker contract](checker.md#shortest-product-counterexamples)
 - Determine whether the cause of a failure is in the implementation, the specification, the observation mapping, or the checker. Keep the actions and expected results fixed while investigating the failure.
 
 ### 5. Record evidence for each declaration

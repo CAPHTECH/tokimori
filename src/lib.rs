@@ -641,8 +641,9 @@ impl<S, A> Lasso<S, A> {
     /// Replays the original lasso, then returns a shortest representation of the same infinite
     /// sequence of source states and steps.
     ///
-    /// The result can shorten the prefix and reduce or rotate the cycle. It preserves the
-    /// represented execution, including action choices, and can also compact a fair witness.
+    /// The result can shorten the prefix and reduce or rotate the cycle. It compares states
+    /// and actions using their Rust equality implementations and distinguishes real actions
+    /// from synthetic stutters. It preserves any fairness satisfied by the original execution.
     /// Invalid input returns the same error as [`Lasso::replay`].
     pub fn compact<M>(&self, model: &M) -> Result<Self, ReplayError>
     where

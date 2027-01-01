@@ -50,6 +50,12 @@ Mapping errors identify the zero-based index into `lasso.path.states` or
 `trace check --domain state_machine` to evaluate the exported trace against
 the specification.
 
+You can pass the result of `Lasso::compact` to `export_trace`. To preserve the
+same infinite sequence of formal names, the state and transition mappings must
+return the same names for inputs that compare equal in Rust. The adapter
+replays and maps each recorded step of the compacted lasso, including its
+closing transition.
+
 ## Validate a binding inventory
 
 Call `tokimori::xiryu::validate_bindings(&source, &bindings)` with one
@@ -109,8 +115,9 @@ and observations reflect the declarations.
 xiryu's LTL checks exclude finite runs that end in deadlock. When the Rust
 model has corresponding terminal states, use `CheckOptions { terminal:
 TerminalSemantics::InfinitePathsOnly, ..CheckOptions::default() }` with
-`check_with_options`, `check_fair_with_options`, or
-`check_response_fair_with_options` to use the same terminal policy. These
+`check_with_options`, `check_minimized_with_options`,
+`check_fair_with_options`, or `check_response_fair_with_options` to use the
+same terminal policy. These
 checks still consider explicit self-loops and waits. `NoFairExecutions`
 means there are no eligible infinite executions in the Rust model, which
 can occur with empty assumptions when every run ends. Report xiryu's mode,

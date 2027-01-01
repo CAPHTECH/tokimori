@@ -18,9 +18,11 @@ For the checker, conformance tests read the initial state labels according to th
 
 ## Checker conformance tests
 
-`cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
+`cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [README examples](../README.md) as doctests. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
 Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test response_fair` for the [fair response and terminal semantics tests](../tests/response_fair.rs). Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
+
+Run `cargo test --test minimization` for the [shortest product counterexample and lasso compaction tests](../tests/minimization.rs) and `cargo test --test reuse` for the [successor cache tests](../tests/reuse.rs).
 
 In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
@@ -38,6 +40,7 @@ cargo test --workspace --no-run
 | Check only the Rust library | `python3 tools/harness.py rust` |
 | Check only the delivery example and see its declaration-level evidence | `python3 tools/harness.py example` |
 | Print the exported delivery retry witness | `cargo run --example delivery --features xiryu` |
+| Compare counterexamples, compact a fair witness, and reuse a successor cache | `cargo run --example shortest` |
 | Cross-check total three-state graphs and terminal controls | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
@@ -48,7 +51,7 @@ The default scope is `all`. With any scope, `--quick` skips complexity and cover
 
 ## CI and detailed local checks
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the fair response example and the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check) and a benchmark smoke check with one `linear-small` sample and no warmup. See the [benchmark runner and workloads](benchmarks.md) to reproduce the full measurements.
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the fair response and shortest counterexample examples and the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check) and benchmark smoke checks with one `linear-small` sample and one 64-state sample per successor reuse variant and workload. Both smoke checks run without warmups. See the [benchmark runner and workloads](benchmarks.md) to reproduce the full measurements.
 
 To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 

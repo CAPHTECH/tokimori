@@ -32,6 +32,7 @@ jobs:
           cargo +stable run --example mutual_exclusion --locked
           cargo +stable run --example diagnostics --locked
           cargo +stable run --example fair_response --locked
+          cargo +stable run --example shortest --locked
           cargo +stable run --example delivery --features xiryu --locked
       - name: Build documentation
         env:
@@ -93,7 +94,8 @@ jobs:
         run: python3 tools/harness.py all
       - name: Check standalone Rust tools and benchmark runner
         run: |
-          rustfmt --edition 2021 --check tools/benchmark.rs tools/check_state_machine.rs
+          rustfmt --edition 2021 --check tools/benchmark.rs tools/bench_reuse.rs tools/check_state_machine.rs
           python3 tools/benchmark.py --case linear-small --warmups 0 --samples 1 >/dev/null
+          python3 -B tools/bench_reuse.py --states 64 --warmups 0 --samples 1 >/dev/null
       - name: Cross-check three-state graphs and terminal controls
         run: python3 tools/check_state_machine.py

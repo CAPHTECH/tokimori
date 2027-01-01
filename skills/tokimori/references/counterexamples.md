@@ -10,8 +10,13 @@ Use `lasso.replay(&model)` for an infinite counterexample and `path.replay(&mode
 2. Check `states.len() == steps.len() + 1`. For each `Step::Action`, resolve the recorded action and outcome against the implementation's actual transition and verify the next state. For `Step::Stutter`, require an empty successor set, the same state before and after, and a check that uses the stuttering policy. Replay with pure transitions or a controlled fixture.
 3. Check `loop_start < steps.len()` and that the final state equals `states[loop_start]`. Include the last action in replay. For property evaluation, the last recorded state is the first state of the next cycle, so the sequence of distinct positions ends just before it. `X` from the final position reads the loop entry.
 4. Check the property on the replayed word. For a response violation, identify the trigger and show that its required response occurs neither in the remaining prefix nor on the cycle. Record the requirement ID, relevant labels, action sequence, and cycle entry. Any valid witness suffices unless a separate contract promises a particular one.
-
 5. For a fair witness, examine all cycle positions and steps, including the closing step. Weak fairness requires a disabled position or a matching step. Strong fairness requires all positions to disable the action or a matching step. Justice requires a matching state label on the cycle. Use the real successor list for enablement. Exclude the duplicated closing state when reading cycle positions.
+
+## Shorten a witness
+
+Use `lasso.compact(&model)` to replay and shorten a recorded witness while preserving its infinite sequence of source states and steps, including any terminal stutters. This also preserves fairness on a fair witness. The action type must implement `Eq`.
+
+For a check without fairness assumptions, `check_minimized(&model, &formula)` can select a different violation. It minimizes the sum of prefix and cycle edges in the model–automaton product, including the closing edge. Use `check_minimized_with_options` to preserve a specified terminal policy and budget. Replay the returned lasso and evaluate the original formula on it. [Runnable example](https://github.com/CAPHTECH/tokimori/blob/v0.6.0/examples/shortest.rs)
 
 ## Assign the failure
 

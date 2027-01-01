@@ -5,7 +5,7 @@ description: Write or review Rust tests for finite-state reachability and tempor
 
 # Tokimori
 
-Use the Tokimori 0.5.0 public API to test reachability and linear temporal logic (LTL). Apply it when a requirement concerns paths through a finite, repeatable state model. A direct unit test usually suffices for one input and output. When the only evidence is a finite log, report what the recorded trace shows. Use xiryu only when the request names it or supplies a xiryu specification.
+Use the Tokimori 0.6.0 public API to test reachability and linear temporal logic (LTL). Apply it when a requirement concerns paths through a finite, repeatable state model. A direct unit test usually suffices for one input and output. When the only evidence is a finite log, report what the recorded trace shows. Use xiryu only when the request names it or supplies a xiryu specification.
 
 ## Workflow
 
@@ -19,4 +19,4 @@ Use the Tokimori 0.5.0 public API to test reachability and linear temporal logic
 - [Modeling](references/modeling.md) for state, inputs, terminal behavior, limits, and a runnable test.
 - [Property patterns](references/property-patterns.md) for mapping a requirement to Rust and checking for mistranslations.
 - [xiryu integration](references/xiryu-integration.md) for tracing formal declarations and comparing model and trace results.
-- [Counterexamples](references/counterexamples.md) for replay, diagnosis, and sensitivity checks.
+- [Counterexamples](references/counterexamples.md) for replay, shorter witnesses, diagnosis, and sensitivity checks.
