@@ -63,13 +63,17 @@ Apply these translation rules once the semantics have been confirmed to match. E
 | `P` must hold until `Q` occurs, and `Q` must occur | `P U Q` | If `Q` already holds initially, `P` is unnecessary. |
 | `P` must hold until `Q` occurs, or forever if `Q` never occurs | `P W Q` | Include a test that distinguishes it from strong until. |
 
-For a response property with an antecedent, add a supplementary test for the antecedent's reachability. If the antecedent is intentionally unreachable, document that assumption and its rationale before setting the expectation for the supplementary test. Reaching the antecedent rules out this one cause of vacuity.
+For a response property with an antecedent, check the antecedent as well as the property. `check_response` reports raw antecedent reachability under the default execution scope. Use `check_response_fair` to check whether an eligible execution visits the antecedent under explicit fairness and default terminal stuttering. To exclude runs that end at a terminal state, use `check_response_fair_with_options` with `TerminalSemantics::InfinitePathsOnly`. If the antecedent is intentionally unreachable, document that assumption and its rationale before setting the expectation.
 
 The proposed automatic translator excludes bounds in steps, real-time constraints, fairness assumptions, histories and relations between states, branching temporal logic, probabilities, and unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer automatic translation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
 
+#### Choose the terminal policy
+
+Use the default `TerminalSemantics::Stutter` when a finished run should keep exposing its final observations. Use `TerminalSemantics::InfinitePathsOnly` with `check_with_options` or `check_fair_with_options` when the specification quantifies only over executions with infinitely many real transitions. This excludes runs ending in deadlock and preserves explicit wait transitions and self-loops. Check intended and unexpected stopping points with `find_terminal`, which still searches the underlying model. [Align termination with xiryu](xiryu.md#align-termination-with-xiryu)
+
 #### Check explicit fairness assumptions
 
-Keep the temporal formula and the assumptions separate. Use `check_fair(model, &formula, &assumptions)` when the declared requirement restricts the executions it quantifies over. Use `check` for properties over all executions. Report an unresolved mapping if the source meaning or the required observations are unclear.
+Keep the temporal formula and the assumptions separate. Use `check_fair(model, &formula, &assumptions)` for an explicitly fair property with terminal stuttering, or `check_fair_with_options` to specify the terminal policy. For checks without fairness assumptions, use `check` with the default policy or `check_with_options` for a different policy. Report an unresolved mapping if the source meaning or the required observations are unclear.
 
 | Source condition, after alignment | Reviewed Rust mapping |
 |---|---|
@@ -79,7 +83,7 @@ Keep the temporal formula and the assumptions separate. Use `check_fair(model, &
 
 For action fairness, compare enablement from every real outgoing transition and confirm that action equality matches the formal transition, including any payload. For justice, confirm the state observation and whether termination can make the label recur through stuttering. Replay a returned fair counterexample through its closing step and check both fairness on the cycle and the falsity of the property on the full infinite execution. [Fairness-aware checks](checker.md#fairness-aware-checks) · [Worked scheduler comparison](xiryu.md#compare-a-scheduler-with-explicit-fairness)
 
-Expect `FairVerdict::Holds` for a successful fair check. `NoFairExecutions` identifies inconsistent or unrealizable assumptions in the model. A trigger or terminal state reported by a separate reachability check may have no fair continuation. Conversely, a fair execution can exist without ever reaching the trigger of a response property. Record the reachability and fair verdicts separately.
+Expect `FairVerdict::Holds` only if the selected policy and assumptions admit an infinite execution and every such execution satisfies the property. `NoFairExecutions` means they admit none, for example if all runs end and the policy is `InfinitePathsOnly`. Record the response verdict separately from its trigger result. With `check_response_fair_with_options`, a trigger may be unreachable, reachable only on paths with no eligible continuation, or witnessed by an eligible lasso. A separate raw reachability check alone cannot establish the last case.
 
 ### 4. Review the tests
 
@@ -109,8 +113,10 @@ For each declaration with an unclear mapping, record the reason and the
 decision needed. Continue with declarations that can be translated independently.
 Get successors from the implementation itself. Preserve all branches it allows
 regardless of the specification's expected results.
-Check the response property separately from antecedent reachability. Use a
-correct example and a violating example to confirm the observations.
+Check the response property separately from antecedent reachability. If the
+execution scope is restricted, also check whether an eligible execution
+visits the antecedent. Use a correct example and a violating example to
+confirm the observations.
 Finally, report the declaration-to-test mapping, execution results,
 counterexamples, and what remains unchecked.
 ```

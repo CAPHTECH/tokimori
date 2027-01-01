@@ -1,4 +1,4 @@
-"""Cross-check Tokimori and xiryu on all total three-state graphs."""
+"""Cross-check Tokimori and xiryu on total three-state graphs and terminal controls."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -88,14 +88,15 @@ def reaches_cycle(paths, start):
 def independent_result(graph, stutter):
     paths = closure(graph, set(STATES), stutter)
     reachable = paths[INITIAL] | {INITIAL}
+    infinite_continuations = {state for state in reachable if reaches_cycle(paths, state)}
+    if INITIAL not in infinite_continuations:
+        return reachable, infinite_continuations, dict.fromkeys(PROPERTIES, "VACUOUS")
     avoiding_goal = closure(graph, {INITIAL, TRIGGER}, stutter)
-    if not reaches_cycle(paths, INITIAL):
-        return reachable, dict.fromkeys(PROPERTIES, "VACUOUS")
     violations = {
         "inevitable": reaches_cycle(avoiding_goal, INITIAL),
         "leads_to": TRIGGER in reachable and reaches_cycle(avoiding_goal, TRIGGER),
     }
-    return reachable, {
+    return reachable, infinite_continuations, {
         property: "VIOLATION" if violated else "VERIFIED"
         for property, violated in violations.items()
     }
@@ -121,7 +122,7 @@ def tokimori_results(directory, graphs):
         context = f"{graph.name} {graph.rows}: Tokimori"
         row = read_json(line, context)
         require(
-            set(row) == {"index", "rows", "labels", "reachable", "exports", *PROPERTIES},
+            set(row) == {"index", "rows", "labels", "reachable", "exports", "infinite", *PROPERTIES},
             context, "missing or unexpected result fields",
         )
         require(
@@ -140,31 +141,20 @@ def action_name(source, target):
     return f"t{source}{target}"
 
 
-def replay(graph, property, witness):
-    context = f"{graph.name} {graph.rows} / {property}"
-    require(
-        isinstance(witness, dict) and set(witness) == {"states", "steps", "loop_start"},
-        context, f"invalid witness fields: {witness}",
-    )
-    states, actions, loop_start = (witness[key] for key in ("states", "steps", "loop_start"))
+def replay_path(graph, context, states, actions, *, stutter):
     require(
         isinstance(states, list) and isinstance(actions, list) and len(states) == len(actions) + 1,
         context, "expected one more state than action",
     )
     require(states[0] == INITIAL, f"{context} step 0", "wrong initial state")
-    require(
-        type(loop_start) is int and 0 <= loop_start < len(actions),
-        context, f"invalid cycle entry {loop_start}",
-    )
     for index, state in enumerate(states):
         require(type(state) is int and state in STATES, f"{context} step {index}", "invalid state label")
-    require(states[-1] == states[loop_start], f"{context} step {len(actions)}", "cycle does not close")
 
     trace_steps = [{"state": {"state": state_name(INITIAL)}}]
     for index, (source, target, action) in enumerate(zip(states, states[1:], actions), 1):
         successors = graph.successors(source)
         expected_edge = [source, target]
-        if not successors:
+        if stutter and not successors:
             require(action is None and source == target, f"{context} step {index}", "invalid terminal stutter")
         else:
             require(
@@ -176,6 +166,31 @@ def replay(graph, property, witness):
             "action": action_name(source, target) if action is not None else None,
         })
 
+    return trace_steps
+
+
+def replay_lasso(graph, context, witness, *, stutter):
+    require(
+        isinstance(witness, dict) and set(witness) == {"states", "steps", "loop_start"},
+        context, f"invalid witness fields: {witness}",
+    )
+    states, actions, loop_start = (witness[key] for key in ("states", "steps", "loop_start"))
+    trace_steps = replay_path(graph, context, states, actions, stutter=stutter)
+    require(
+        type(loop_start) is int and 0 <= loop_start < len(actions),
+        context, f"invalid cycle entry {loop_start}",
+    )
+    require(states[-1] == states[loop_start], f"{context} step {len(actions)}", "cycle does not close")
+    return {"loop_start": loop_start, "steps": trace_steps}
+
+
+def replay(graph, property, witness, *, stutter=True):
+    context = f"{graph.name} {graph.rows} / {property}"
+    if not stutter:
+        context += " on infinite paths only"
+    trace = replay_lasso(graph, context, witness, stutter=stutter)
+    states, loop_start = witness["states"], trace["loop_start"]
+
     # Drop the duplicate closing state, then walk backwards from the whole cycle.
     word = states[:-1]
     goal_eventually = GOAL in word[loop_start:]
@@ -185,7 +200,46 @@ def replay(graph, property, witness):
         missed_trigger |= state == TRIGGER and not goal_eventually
     violated = not goal_eventually if property == "inevitable" else missed_trigger
     require(violated, context, "counterexample satisfies the original property")
-    return {"loop_start": loop_start, "steps": trace_steps}
+    return trace
+
+
+def check_infinite_result(graph, property, result, context):
+    require(
+        isinstance(result, dict) and set(result) == {"status", "witness"},
+        context, f"invalid infinite-path result: {result}",
+    )
+    status, witness = result["status"], result["witness"]
+    require(status in tuple(EXIT_CODES), context, f"invalid infinite-path verdict: {status}")
+    if status == "VIOLATION":
+        replay(graph, property, witness, stutter=False)
+    else:
+        require(witness is None, context, f"unexpected witness for {status}: {witness}")
+    return status
+
+
+def check_fair_trigger(graph, result, reachable, infinite_continuations):
+    context = f"{graph.name} {graph.rows} / infinite-path fair trigger"
+    require(
+        isinstance(result, dict) and set(result) == {"status", "witness"},
+        context, f"invalid trigger result: {result}",
+    )
+    expected = "unreachable"
+    if TRIGGER in reachable:
+        expected = "on_fair_execution" if TRIGGER in infinite_continuations else "no_continuation"
+    status, witness = result["status"], result["witness"]
+    require(status == expected, context, f"expected {expected}, got {status}")
+    if status == "on_fair_execution":
+        replay_lasso(graph, context, witness, stutter=False)
+        require(TRIGGER in witness["states"][:-1], context, "trigger absent from infinite witness")
+    elif status == "no_continuation":
+        require(
+            isinstance(witness, dict) and set(witness) == {"states", "steps"},
+            context, f"invalid finite witness: {witness}",
+        )
+        replay_path(graph, context, witness["states"], witness["steps"], stutter=False)
+        require(witness["states"][-1] == TRIGGER, context, "finite witness does not end at trigger")
+    else:
+        require(witness is None, context, f"unexpected witness for unreachable trigger: {witness}")
 
 
 def specifications(directory, cases):
@@ -232,6 +286,7 @@ def check_batch(directory, specs, expected):
                 and row.get("error") is None,
                 Path(path).stem, f"expected {status} in ltl_complete with steps 6, got {row}",
             )
+            yield Path(path), row["status"]
         require(not batch, context, f"missing results: {', '.join(Path(path).stem for path in batch)}")
 
 
@@ -272,13 +327,14 @@ def check(directory):
     paths = dict(zip(cases, specifications(directory, cases)))
     controls = dict(CONTROLS)
     expected = {}
+    infinite_verdicts = {}
     traces = {}
     counts = Counter()
     unmapped = 0
     for graph, observed in zip(graphs, tokimori_results(directory, graphs)):
         context = f"{graph.name} {graph.rows}"
-        reachable, tokimori = independent_result(graph, stutter=True)
-        _, xiryu = independent_result(graph, stutter=False)
+        reachable, _, tokimori = independent_result(graph, stutter=True)
+        _, infinite_continuations, xiryu = independent_result(graph, stutter=False)
         require(json.dumps(observed["labels"]) == json.dumps(LABELS), context, "wrong proposition labels")
         require(
             json.dumps(observed["reachable"]) == json.dumps([state in reachable for state in STATES]),
@@ -287,9 +343,18 @@ def check(directory):
         exports = observed["exports"]
         require(isinstance(exports, dict) and set(exports) == set(PROPERTIES),
                 context, f"invalid export fields: {exports}")
+        infinite = observed["infinite"]
+        require(isinstance(infinite, dict) and set(infinite) == {*PROPERTIES, "response", "trigger"},
+                context, f"invalid infinite-path fields: {infinite}")
+        check_fair_trigger(graph, infinite["trigger"], reachable, infinite_continuations)
+        response = check_infinite_result(graph, "leads_to", infinite["response"], f"{context} / fair response")
         for property in PROPERTIES:
             spec = paths[graph, property]
             expected[spec] = xiryu[property]
+            infinite_verdicts[spec] = check_infinite_result(graph, property, infinite[property], spec.stem)
+            if property == "leads_to":
+                require(response == infinite_verdicts[spec], spec.stem,
+                        "infinite-path fair response verdict disagrees with check_with_options")
             witness = observed[property]
             verdict = "VERIFIED" if witness is None else "VIOLATION"
             require(verdict == tokimori[property], spec.stem, f"Tokimori expected {tokimori[property]}, got {verdict}")
@@ -338,7 +403,9 @@ def check(directory):
         "witnesses", f"expected {witnesses} total and 2 control witnesses, got {len(traces)}",
     )
     require(unmapped == 4, "witnesses", f"expected 4 unmapped stutters, got {unmapped}")
-    check_batch(directory, list(paths.values()), expected)
+    for spec, verdict in check_batch(directory, list(paths.values()), expected):
+        require(infinite_verdicts[spec] == verdict, spec.stem,
+                f"Tokimori infinite paths got {infinite_verdicts[spec]}, xiryu got {verdict}")
     for spec, (property, trace) in traces.items():
         check_trace(directory, spec, property, trace)
     print("Total graphs: 343, agreeing verdicts: 686, witnesses replayed and checked by xiryu: 488")
@@ -346,6 +413,10 @@ def check(directory):
     for graph, verdict in CONTROLS:
         print(f"Control {graph.name}: Tokimori VIOLATION, xiryu {verdict} (both properties)")
     print("Control witnesses: 6 replayed, 2 explicit-loop traces checked by xiryu, 4 unmapped stutters rejected")
+    infinite_witnesses = sum(verdict == "VIOLATION" for verdict in infinite_verdicts.values())
+    print(f"Infinite paths only: {len(infinite_verdicts)} verdicts agree with xiryu, "
+          f"{infinite_witnesses} direct witnesses independently replayed")
+    print(f"Infinite-path fair response: verdicts and trigger classifications checked on {len(graphs)} graphs")
 
 
 def main():

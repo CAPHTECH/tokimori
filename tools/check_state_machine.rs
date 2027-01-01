@@ -3,7 +3,11 @@
 use std::io::{self, BufRead};
 
 use tokimori::xiryu::{export_trace, ExportError, MappingLocation};
-use tokimori::{atom, check, check_response, find_state, Model, Step, Verdict};
+use tokimori::{
+    atom, check, check_response, check_response_fair_with_options, check_with_options, find_state,
+    CheckOptions, FairTrigger, FairVerdict, Formula, Lasso, Model, Path, Step, TerminalSemantics,
+    Verdict,
+};
 
 struct Graph([u8; 3]);
 
@@ -42,25 +46,56 @@ fn read_graph(line: &str) -> Result<Graph, String> {
 }
 
 // All values in this format are integers, booleans, or fixed JSON tokens.
-fn encode(verdict: &Verdict<u8, [u8; 2]>) -> String {
-    let Verdict::Violated(lasso) = verdict else {
-        return "null".into();
-    };
-    let steps: Vec<_> = lasso
-        .path
-        .steps
+fn encode_steps(path: &Path<u8, [u8; 2]>) -> String {
+    path.steps
         .iter()
         .map(|step| match step {
             Step::Action(edge) => format!("{edge:?}"),
             Step::Stutter => "null".into(),
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn encode_lasso(lasso: &Lasso<u8, [u8; 2]>) -> String {
     format!(
         "{{\"states\":{:?},\"steps\":[{}],\"loop_start\":{}}}",
         lasso.path.states,
-        steps.join(","),
+        encode_steps(&lasso.path),
         lasso.loop_start,
     )
+}
+
+fn encode(verdict: &Verdict<u8, [u8; 2]>) -> String {
+    match verdict {
+        Verdict::Holds => "null".into(),
+        Verdict::Violated(lasso) => encode_lasso(lasso),
+    }
+}
+
+fn encode_fair_verdict(verdict: &FairVerdict<u8, [u8; 2]>) -> String {
+    let (status, witness) = match verdict {
+        FairVerdict::Holds => ("VERIFIED", "null".into()),
+        FairVerdict::Violated(lasso) => ("VIOLATION", encode_lasso(lasso)),
+        FairVerdict::NoFairExecutions => ("VACUOUS", "null".into()),
+    };
+    format!("{{\"status\":\"{status}\",\"witness\":{witness}}}")
+}
+
+fn encode_fair_trigger(trigger: &FairTrigger<u8, [u8; 2]>) -> String {
+    let (status, witness) = match trigger {
+        FairTrigger::Unreachable => ("unreachable", "null".into()),
+        FairTrigger::ReachableWithoutFairContinuation(path) => (
+            "no_continuation",
+            format!(
+                "{{\"states\":{:?},\"steps\":[{}]}}",
+                path.states,
+                encode_steps(path),
+            ),
+        ),
+        FairTrigger::ReachableOnFairExecution(lasso) => ("on_fair_execution", encode_lasso(lasso)),
+    };
+    format!("{{\"status\":\"{status}\",\"witness\":{witness}}}")
 }
 
 fn encode_export(graph: &Graph, verdict: &Verdict<u8, [u8; 2]>) -> Result<String, ExportError> {
@@ -82,6 +117,31 @@ fn encode_export(graph: &Graph, verdict: &Verdict<u8, [u8; 2]>) -> Result<String
         }
         Err(error) => Err(error),
     }
+}
+
+fn encode_infinite_results(
+    graph: &Graph,
+    inevitable: &Formula<u8>,
+    leads_to: &Formula<u8>,
+    context: &str,
+) -> Result<String, String> {
+    let options = CheckOptions {
+        terminal: TerminalSemantics::InfinitePathsOnly,
+        ..CheckOptions::default()
+    };
+    let inevitable = check_with_options(graph, inevitable, options.clone())
+        .map_err(|error| format!("{context}, infinite-path inevitable: {error:?}"))?;
+    let leads_to = check_with_options(graph, leads_to, options.clone())
+        .map_err(|error| format!("{context}, infinite-path leads_to: {error:?}"))?;
+    let response = check_response_fair_with_options(graph, 1, 2, &[], options)
+        .map_err(|error| format!("{context}, infinite-path fair response: {error:?}"))?;
+    Ok(format!(
+        "{{\"inevitable\":{},\"leads_to\":{},\"response\":{},\"trigger\":{}}}",
+        encode_fair_verdict(&inevitable),
+        encode_fair_verdict(&leads_to),
+        encode_fair_verdict(&response.verdict),
+        encode_fair_trigger(&response.trigger),
+    ))
 }
 
 fn report(graph: &Graph, index: usize) -> Result<(), String> {
@@ -108,9 +168,11 @@ fn report(graph: &Graph, index: usize) -> Result<(), String> {
         }
     }
 
-    let inevitable = check(graph, &atom(2).eventually())
+    let inevitable_formula = atom(2).eventually();
+    let leads_to_formula = atom(1).implies(atom(2).eventually()).globally();
+    let inevitable = check(graph, &inevitable_formula)
         .map_err(|error| format!("{context}, inevitable: {error:?}"))?;
-    let leads_to = check(graph, &atom(1).implies(atom(2).eventually()).globally())
+    let leads_to = check(graph, &leads_to_formula)
         .map_err(|error| format!("{context}, leads_to: {error:?}"))?;
 
     let response = check_response(graph, 1, 2)
@@ -165,10 +227,13 @@ fn report(graph: &Graph, index: usize) -> Result<(), String> {
         .map_err(|error| format!("{context}, export inevitable: {error:?}"))?;
     let leads_to_export = encode_export(graph, &leads_to)
         .map_err(|error| format!("{context}, export leads_to: {error:?}"))?;
+    let infinite =
+        encode_infinite_results(graph, &inevitable_formula, &leads_to_formula, &context)?;
     println!(
         concat!(
             "{{\"index\":{},\"rows\":{:?},\"labels\":{:?},\"reachable\":{:?},",
-            "\"inevitable\":{},\"leads_to\":{},\"exports\":{{\"inevitable\":{},\"leads_to\":{}}}}}"
+            "\"inevitable\":{},\"leads_to\":{},\"exports\":{{\"inevitable\":{},\"leads_to\":{}}},",
+            "\"infinite\":{}}}"
         ),
         index,
         graph.0,
@@ -178,6 +243,7 @@ fn report(graph: &Graph, index: usize) -> Result<(), String> {
         encode(&leads_to),
         inevitable_export,
         leads_to_export,
+        infinite,
     );
     Ok(())
 }

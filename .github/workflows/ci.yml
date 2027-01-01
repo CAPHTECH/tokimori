@@ -31,6 +31,7 @@ jobs:
           cargo +stable run --example delivery --locked
           cargo +stable run --example mutual_exclusion --locked
           cargo +stable run --example diagnostics --locked
+          cargo +stable run --example fair_response --locked
           cargo +stable run --example delivery --features xiryu --locked
       - name: Build documentation
         env:
@@ -94,5 +95,5 @@ jobs:
         run: |
           rustfmt --edition 2021 --check tools/benchmark.rs tools/check_state_machine.rs
           python3 tools/benchmark.py --case linear-small --warmups 0 --samples 1 >/dev/null
-      - name: Cross-check all total three-state graphs
+      - name: Cross-check three-state graphs and terminal controls
         run: python3 tools/check_state_machine.py

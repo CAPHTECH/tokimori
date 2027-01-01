@@ -20,7 +20,7 @@ For the checker, conformance tests read the initial state labels according to th
 
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [usage example](../README.md) as a doctest. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
-Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
+Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test response_fair` for the [fair response and terminal semantics tests](../tests/response_fair.rs). Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
 
 In Phase A, the following commands ran the evaluator independently of the search and checked that the conformance tests compiled.
 
@@ -38,7 +38,7 @@ cargo test --workspace --no-run
 | Check only the Rust library | `python3 tools/harness.py rust` |
 | Check only the delivery example and see its declaration-level evidence | `python3 tools/harness.py example` |
 | Print the exported delivery retry witness | `cargo run --example delivery --features xiryu` |
-| Cross-check all total three-state graphs | `python3 tools/check_state_machine.py` |
+| Cross-check total three-state graphs and terminal controls | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
 
@@ -48,7 +48,7 @@ The default scope is `all`. With any scope, `--quick` skips complexity and cover
 
 ## CI and detailed local checks
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check) and a benchmark smoke check with one `linear-small` sample and no warmup. See the [benchmark runner and workloads](benchmarks.md) to reproduce the full measurements.
+The [GitHub Actions workflow](../.github/workflows/ci.yml) uses stable Rust to check formatting, run Clippy, and run the examples, including the fair response example and the optional delivery export. It runs tests and doctests, builds rustdoc, and checks the Cargo package with default features and with all features. It also runs the harness and Stop hook regression tests, then runs `python3 tools/harness.py all` with xiryu 0.15.0, coverage, and complexity measurement. The same job runs the [three-state graph cross-check](#three-state-graph-cross-check) and a benchmark smoke check with one `linear-small` sample and no warmup. See the [benchmark runner and workloads](benchmarks.md) to reproduce the full measurements.
 
 To reproduce CI locally, run the workflow commands from the repository root with the tools listed below. To verify a package with local changes, use `cargo package --locked --offline --allow-dirty`.
 
@@ -116,15 +116,17 @@ Use xiryu's `ltl_complete` mode with `steps 6` and no extra assumptions or fairn
 
 Independently replay the Tokimori counterexamples returned by the two direct `check` calls. Check the initial state, each action and state label, the closing edge, the nonempty cycle, and the violation of the original property over the resulting infinite path. Export all 488 witnesses from the total graphs using the public adapter and compare the JSON with the independently constructed trace. Submit every witness to `xiryu trace check`. Require rejection of the same property with the same cycle entry and closing step. Invalid, missing, duplicate, or skipped inputs or results fail the check. A failure identifies the graph, property, and step when applicable.
 
-Separate controls cover both checks on graphs that differ only in their terminal behavior.
+Repeat both property checks with `check_with_options` and `TerminalSemantics::InfinitePathsOnly` on the 343 total graphs and the three terminal controls. Match each verdict to the validated xiryu result. An empty set of infinite executions gives `NoFairExecutions` in Tokimori and VACUOUS in xiryu. Independently replay each infinite-path counterexample through real transitions and verify the violation.
 
-| Graph | Tokimori | xiryu |
-|---|---|---|
-| `s0` branches to terminal `s1` or to `s2` with a self-loop | Violated | VERIFIED |
-| The same branching graph with an explicit self-loop at `s1` | Violated | VIOLATION |
-| Only `s0 -> s1`, with `s1` terminal and `s2` unreachable | Violated | VACUOUS |
+| Graph | Tokimori default | Tokimori infinite paths only | xiryu |
+|---|---|---|---|
+| `s0` branches to terminal `s1` or to `s2` with a self-loop | Violated | Holds | VERIFIED |
+| The same branching graph with an explicit self-loop at `s1` | Violated | Violated | VIOLATION |
+| Only `s0 -> s1`, with `s1` terminal and `s2` unreachable | Violated | NoFairExecutions | VACUOUS |
 
-Tokimori repeats the terminal state, while xiryu considers infinite runs with explicit transitions. Replay terminal witnesses against the Tokimori model and require the adapter to reject their unmapped synthetic stutter. Submit the two explicit-loop witnesses to xiryu as additional controls, separate from the 488 exhaustive witnesses.
+Under the default terminal policy, replay terminal witnesses and require the adapter to reject their unmapped synthetic stutter. Submit the two explicit-loop witnesses to xiryu as additional controls, separate from the 488 exhaustive witnesses.
+
+On all 346 graphs, use `check_response_fair_with_options` with `s1` as the trigger, `s2` as the response, an empty fairness list, and `InfinitePathsOnly`. Confirm that its verdict agrees with the direct response property and replay its counterexamples. Classify trigger reachability independently by checking whether `s0` reaches `s1` and whether `s1` can reach a real cycle. Replay the trigger evidence and require that a finite path ends at `s1` or that an infinite witness visits `s1` in its prefix or cycle.
 
 ### Rust
 

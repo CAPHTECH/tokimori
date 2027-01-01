@@ -104,6 +104,25 @@ inventory against the source text. xiryu validates the machine and its
 properties. Human review establishes that the recorded Rust tests, formulas,
 and observations reflect the declarations.
 
+## Align termination with xiryu
+
+xiryu's LTL checks exclude finite runs that end in deadlock. When the Rust
+model has corresponding terminal states, use `CheckOptions { terminal:
+TerminalSemantics::InfinitePathsOnly, ..CheckOptions::default() }` with
+`check_with_options`, `check_fair_with_options`, or
+`check_response_fair_with_options` to use the same terminal policy. These
+checks still consider explicit self-loops and waits. `NoFairExecutions`
+means there are no eligible infinite executions in the Rust model, which
+can occur with empty assumptions when every run ends. Report xiryu's mode,
+bound, and scope separately.
+
+The default Rust policy is `TerminalSemantics::Stutter`. Use it when
+persistence of the final observations is part of the agreed semantics. The
+existing delivery mapping represents that stutter with the formal
+`done_loop` transition. Continue to check intended termination separately
+with `find_terminal`. Selecting an LTL policy leaves raw reachability intact.
+[Delivery mapping](delivery.md#mapping-reviewed-by-a-human) · [Fair response example](../examples/fair_response.rs)
+
 ## Compare a scheduler with explicit fairness
 
 The [`aligned_scheduler` test](../tests/fairness.rs) compares five checks of
@@ -152,8 +171,8 @@ xiryu check --domain state_machine --json scheduler.dsl
 The `wait`–`back` cycle enables `take` only at `ready` and never takes it.
 Strong fairness excludes this cycle. Justice for `done` also excludes it, and
 both assumptions admit a run that takes `take` and repeats `hold`. Every
-reachable state has a successor, so the two tools have the same modeled
-infinite executions despite their different treatment of terminal states.
+reachable state has a successor, so the default Rust terminal policy and
+`InfinitePathsOnly` yield the same modeled infinite executions in this case.
 
 Inspect xiryu's `scope` for each result. The violations report one 20-step
 lasso. Both `VERIFIED` rows report unbounded scope over the fair runs of this

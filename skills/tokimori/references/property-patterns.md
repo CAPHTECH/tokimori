@@ -18,9 +18,19 @@ Pass a constructed formula to `check(&model, &formula)`. Use `not`, `and`, `or`,
 
 ## Explicit fairness assumptions
 
-Use `check_fair(&model, &formula, &assumptions)` for a property quantified over fair executions. Supply only assumptions stated or agreed in the requirement. Use `Fairness::Weak(action)` when an action that is eventually always enabled must occur infinitely often, `Fairness::Strong(action)` when an action enabled infinitely often must occur infinitely often, and `Fairness::Justice(atom)` when a state proposition must recur infinitely often. Action values must implement `Eq` and match real model transitions. Include all outgoing transitions when determining enablement.
+Use `check_fair(&model, &formula, &assumptions)` for a property quantified over fair executions under default stuttering. Use `check_fair_with_options(&model, &formula, &assumptions, options)` to choose the terminal policy explicitly. Supply only assumptions stated or agreed in the requirement. Use `Fairness::Weak(action)` when an action that is eventually always enabled must occur infinitely often, `Fairness::Strong(action)` when an action enabled infinitely often must occur infinitely often, and `Fairness::Justice(atom)` when a state proposition must recur infinitely often. Action values must implement `Eq` and match real model transitions. Include all outgoing transitions when determining enablement.
 
-Expect `FairVerdict::Holds` only when there is a fair execution and all fair executions satisfy the property. Record `NoFairExecutions` explicitly if the assumptions admit none. Check antecedent reachability and unexpected terminals separately. Those model searches can return paths with no fair continuation. At a terminal state, stuttering repeats state labels for justice and enables or takes no action. [Checker contract](https://github.com/CAPHTECH/tokimori/blob/v0.4.0/docs/checker.md#fairness-aware-checks)
+Expect `FairVerdict::Holds` only when there is an eligible infinite execution and all eligible executions satisfy the property. Record `NoFairExecutions` explicitly when the selected terminal policy and assumptions admit none. This can occur with empty assumptions under `InfinitePathsOnly` if every run ends. Check unexpected terminals separately. Terminal stuttering repeats state labels for justice and has no enabled or taken action. [Checker contract](https://github.com/CAPHTECH/tokimori/blob/v0.5.0/docs/checker.md#fairness-aware-checks)
+
+## Fair response properties
+
+Use `check_response_fair(&model, P, Q, &assumptions)` for `G(P → F Q)`. Read `FairResponseReport::verdict` alongside `trigger`.
+
+- `FairTrigger::Unreachable` establishes that no model path reaches `P`.
+- `FairTrigger::ReachableWithoutFairContinuation(path)` supplies a model path to `P` when no eligible infinite execution visits it.
+- `FairTrigger::ReachableOnFairExecution(lasso)` supplies an eligible infinite execution that visits `P` in its prefix or cycle. A violation already supplies this evidence.
+
+Use `check_response_fair_with_limits` for budgets or `check_response_fair_with_options` to choose budgets and the terminal policy. Supply `&[]` if the scope depends only on the terminal policy. Each search phase has fresh limits. [Fair response example](https://github.com/CAPHTECH/tokimori/blob/v0.5.0/examples/fair_response.rs)
 
 ## Common mistranslations
 
@@ -28,4 +38,4 @@ Expect `FairVerdict::Holds` only when there is a fair execution and all fair exe
 - Keep each request tied to its own response. “Some job eventually completed” can accidentally discharge every job's obligation. If IDs can be reused, ensure the observation distinguishes lifetimes.
 - Check `P` and `Q` at the same time when simultaneous response is permitted. Check a separate `P`-only step and a terminal state when testing `next`. A terminal label persists under stuttering.
 - Use an agreed finite counter or an independently specified bad-state predicate for a step deadline. Real-time guarantees, unmodeled fairness, branching-time requirements, and missing correlations need a separate modeling decision. Unbounded `eventually()` has no deadline. A search budget caps the checker’s work.
-- Reachability of a trigger rules out vacuity from an absent trigger. Vary the trigger and response together and separately to check for other vacuity or weak observations.
+- A trigger can be reachable even when no eligible execution visits it. Check the expected trigger classification. Vary the trigger and response together and separately to test for vacuity or weak observations.
