@@ -109,6 +109,7 @@ def tokimori_results(directory, graphs):
         '[package]\nname = "state-machine-check"\nversion = "0.0.0"\nedition = "2021"\n'
         '[workspace]\n[dependencies]\n'
         f'tokimori.path = {json.dumps(str(ROOT), ensure_ascii=False)}\n'
+        'tokimori.features = ["xiryu"]\n'
     )
     (src / "main.rs").write_bytes(Path(__file__).with_suffix(".rs").read_bytes())
     input = "".join(" ".join(map(str, graph.rows)) + "\n" for graph in graphs)
@@ -120,7 +121,7 @@ def tokimori_results(directory, graphs):
         context = f"{graph.name} {graph.rows}: Tokimori"
         row = read_json(line, context)
         require(
-            set(row) == {"index", "rows", "labels", "reachable", *PROPERTIES},
+            set(row) == {"index", "rows", "labels", "reachable", "exports", *PROPERTIES},
             context, "missing or unexpected result fields",
         )
         require(
@@ -271,6 +272,7 @@ def check(directory):
     expected = {}
     traces = {}
     counts = Counter()
+    unmapped = 0
     for graph, observed in zip(graphs, tokimori_results(directory, graphs)):
         context = f"{graph.name} {graph.rows}"
         reachable, tokimori = independent_result(graph, stutter=True)
@@ -280,16 +282,34 @@ def check(directory):
             json.dumps(observed["reachable"]) == json.dumps([state in reachable for state in STATES]),
             context, f"wrong reachability: {observed['reachable']}",
         )
+        exports = observed["exports"]
+        require(isinstance(exports, dict) and set(exports) == set(PROPERTIES),
+                context, f"invalid export fields: {exports}")
         for property in PROPERTIES:
             spec = paths[graph, property]
             expected[spec] = xiryu[property]
             witness = observed[property]
             verdict = "VERIFIED" if witness is None else "VIOLATION"
             require(verdict == tokimori[property], spec.stem, f"Tokimori expected {tokimori[property]}, got {verdict}")
-            if witness is not None:
+            export = exports[property]
+            if witness is None:
+                require(export is None, spec.stem, f"unexpected export: {export}")
+            else:
                 trace = replay(graph, property, witness)
-                if xiryu[property] == "VIOLATION":
-                    traces[spec] = property, trace
+                first_stutter = next((i for i, step in enumerate(witness["steps"]) if step is None), None)
+                if first_stutter is None:
+                    require(
+                        json.dumps(export, sort_keys=True) == json.dumps({"trace": trace}, sort_keys=True),
+                        spec.stem, f"export disagrees with independent replay: {export}",
+                    )
+                    require(xiryu[property] == "VIOLATION", spec.stem, "expected a mapped violation")
+                    traces[spec] = property, export["trace"]
+                else:
+                    require(
+                        json.dumps(export) == json.dumps({"missing_step": first_stutter}),
+                        spec.stem, f"expected MissingMapping(Step({first_stutter})), got {export}",
+                    )
+                    unmapped += 1
             if graph in controls:
                 require(
                     verdict == "VIOLATION" and xiryu[property] == controls[graph],
@@ -315,6 +335,7 @@ def check(directory):
         sum(path.stem.startswith("g") for path in traces) == witnesses and len(traces) == witnesses + 2,
         "witnesses", f"expected {witnesses} total and 2 control witnesses, got {len(traces)}",
     )
+    require(unmapped == 4, "witnesses", f"expected 4 unmapped stutters, got {unmapped}")
     check_batch(directory, list(paths.values()), expected)
     for spec, (property, trace) in traces.items():
         check_trace(directory, spec, property, trace)
@@ -322,7 +343,7 @@ def check(directory):
     print("Satisfied: inevitable 63, leads_to 135 (trigger unreachable 91, reachable 44)")
     for graph, verdict in CONTROLS:
         print(f"Control {graph.name}: Tokimori VIOLATION, xiryu {verdict} (both properties)")
-    print("Control witnesses: 6 replayed, 2 explicit-loop traces checked by xiryu")
+    print("Control witnesses: 6 replayed, 2 explicit-loop traces checked by xiryu, 4 unmapped stutters rejected")
 
 
 def main():

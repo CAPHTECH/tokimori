@@ -2,6 +2,7 @@
 
 use std::io::{self, BufRead};
 
+use tokimori::xiryu::{export_trace, ExportError, MappingLocation};
 use tokimori::{atom, check, check_response, find_state, Model, Step, Verdict};
 
 struct Graph([u8; 3]);
@@ -41,7 +42,7 @@ fn read_graph(line: &str) -> Result<Graph, String> {
 }
 
 // All values in this format are integers, booleans, or fixed JSON tokens.
-fn encode(verdict: Verdict<u8, [u8; 2]>) -> String {
+fn encode(verdict: &Verdict<u8, [u8; 2]>) -> String {
     let Verdict::Violated(lasso) = verdict else {
         return "null".into();
     };
@@ -60,6 +61,27 @@ fn encode(verdict: Verdict<u8, [u8; 2]>) -> String {
         steps.join(","),
         lasso.loop_start,
     )
+}
+
+fn encode_export(graph: &Graph, verdict: &Verdict<u8, [u8; 2]>) -> Result<String, ExportError> {
+    let Verdict::Violated(lasso) = verdict else {
+        return Ok("null".into());
+    };
+    match export_trace(
+        graph,
+        lasso,
+        |state| vec![format!("s{state}")],
+        |from, step, to| match step {
+            Step::Action(edge) if *edge == [*from, *to] => vec![format!("t{from}{to}")],
+            _ => Vec::new(),
+        },
+    ) {
+        Ok(trace) => Ok(format!("{{\"trace\":{trace}}}")),
+        Err(ExportError::MissingMapping(MappingLocation::Step(index))) => {
+            Ok(format!("{{\"missing_step\":{index}}}"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn report(graph: &Graph, index: usize) -> Result<(), String> {
@@ -123,11 +145,23 @@ fn report(graph: &Graph, index: usize) -> Result<(), String> {
         }
     }
 
+    let inevitable_export = encode_export(graph, &inevitable)
+        .map_err(|error| format!("{context}, export inevitable: {error:?}"))?;
+    let leads_to_export = encode_export(graph, &leads_to)
+        .map_err(|error| format!("{context}, export leads_to: {error:?}"))?;
     println!(
-        "{{\"index\":{index},\"rows\":{:?},\"labels\":{labels:?},\"reachable\":{reachable:?},\"inevitable\":{},\"leads_to\":{}}}",
+        concat!(
+            "{{\"index\":{},\"rows\":{:?},\"labels\":{:?},\"reachable\":{:?},",
+            "\"inevitable\":{},\"leads_to\":{},\"exports\":{{\"inevitable\":{},\"leads_to\":{}}}}}"
+        ),
+        index,
         graph.0,
-        encode(inevitable),
-        encode(leads_to),
+        labels,
+        reachable,
+        encode(&inevitable),
+        encode(&leads_to),
+        inevitable_export,
+        leads_to_export,
     );
     Ok(())
 }

@@ -1,5 +1,6 @@
 """Development checks for the Tokimori crate and the delivery example."""
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -12,6 +13,22 @@ ROOT = Path(__file__).resolve().parents[1]
 RCA = "rust-code-analysis-cli"
 CARGO_FLAGS = ["--workspace", "--all-features"]
 TRACE_FIELDS = ("status", "scope", "spec_domain", "tv_obligations_checked")
+DELIVERY_REQUIREMENT = {
+    "source_file": "delivery.dsl",
+    "requirement_id": "REQ_DELIVERY_01",
+    "declaration_id": "REQ_DELIVERY_01",
+    "line": 13,
+    "declaration": "leads_to state == Pending -> state == Done",
+    "test_name": "req_delivery_01_complete",
+    "trigger_test": "req_delivery_01_trigger_reachable",
+    "rust_formula": "G(Pending -> F Done)",
+    "observations": "Observe the current Phase and the result of apply for each permitted Command.",
+    "assumptions": "One job begins in Idle. A rejected command has no effect and consumes no step.",
+    "termination": "The formal done_loop corresponds to a Tokimori stutter at Done. "
+                   "With submission removed, xiryu excludes the deadlocked run and Tokimori stutters at Idle.",
+    "fairness": "No fairness constraints are declared.",
+    "exclusions": "Voluntary waiting, elapsed time, and actual delivery to an external destination.",
+}
 
 
 class Failure(Exception):
@@ -29,7 +46,7 @@ def run(cwd, *cmd, expected=0):
 
 
 def block(document, language, marker):
-    blocks = re.findall(rf"^```{language}\n(.*?)^```$", document, re.M | re.S)
+    blocks = re.findall(rf"^```{language}\r?\n(.*?)^```\r?$", document, re.M | re.S)
     hits = [s for s in blocks if marker in s]
     if len(hits) != 1:
         raise Failure(f"docs/delivery.md: expected one {language} block containing {marker!r}")
@@ -42,10 +59,9 @@ def replace_once(text, old, new):
     return text.replace(old, new)
 
 
-def check_spec(directory, doc):
-    spec = block(doc, "dsl", "REQ_DELIVERY_01")
-    if "leads_to state == Pending -> state == Done" not in spec.splitlines():
-        raise Failure("REQ_DELIVERY_01: expected Pending -> Done response property")
+def check_spec(directory, doc, spec):
+    if DELIVERY_REQUIREMENT["declaration"] not in spec.splitlines():
+        raise Failure(f"{DELIVERY_REQUIREMENT['requirement_id']}: expected Pending -> Done response property")
     trace = block(doc, "json", '"loop_start"')
     (directory / "retry.json").write_text(trace)
     models = [
@@ -58,7 +74,7 @@ def check_spec(directory, doc):
     checks = {}
     for name, source, code, status in models:
         path = f"{name}.dsl"
-        (directory / path).write_text(source)
+        (directory / path).write_bytes(source.encode())
         result = json.loads(run(directory, "xiryu", "check", *flags, path, expected=code))
         row, = result["results"]
         if row["status"] != status or row["mode"] != "ltl_complete":
@@ -79,6 +95,18 @@ def check_traces(directory, trace):
         checks[name] = {key: row[key] for key in TRACE_FIELDS}
         if name == "delivery":
             checks[name]["invalid_step"] = row["invalid_step"]
+        else:
+            expected = {
+                "id": DELIVERY_REQUIREMENT["declaration_id"],
+                "expr": DELIVERY_REQUIREMENT["declaration"],
+                "line": DELIVERY_REQUIREMENT["line"],
+                "file": f"{name}.dsl",
+            }
+            violations = row.get("violated_properties")
+            if (not isinstance(violations, list) or len(violations) != 1
+                    or not isinstance(violations[0], dict)
+                    or any(violations[0].get(key) != value for key, value in expected.items())):
+                raise Failure(f"{trace} against {name}.dsl: expected property {expected}, got {violations}")
     return checks
 
 
@@ -97,26 +125,82 @@ def example_crate(directory, doc):
     )
 
 
-def check_delivery_integration(directory, doc, report):
-    lib = block(doc, "rust", "pub fn apply(")
-    model = block(doc, "rust", "impl Model for Delivery")
-    tests = block(doc, "rust", "fn req_delivery_01_complete()")
-    transition = block(doc, "rust", "fn delivery_transitions_match_spec()")
+def delivery_consumer(directory, spec):
     consumer = directory / "delivery-integration"
-    (consumer / "tests").mkdir(parents=True)
-    (consumer / "src").mkdir()
+    (consumer / "src/bin").mkdir(parents=True)
+    (consumer / "tests").mkdir()
     (consumer / "Cargo.toml").write_text(
         '[package]\nname = "delivery-integration"\nversion = "0.0.0"\nedition = "2021"\n'
         '[workspace]\n[dependencies]\n'
         f"tokimori.path = {json.dumps(str(ROOT), ensure_ascii=False)}\n"
+        'tokimori.features = ["xiryu"]\n'
     )
+    source_bytes = spec.encode()
+    requirement = {
+        **DELIVERY_REQUIREMENT,
+        "source_version": "sha256:" + hashlib.sha256(source_bytes).hexdigest(),
+    }
+    (directory / requirement["source_file"]).write_bytes(source_bytes)
+    binding_fields = (
+        "requirement_id", "declaration_id", "line", "declaration", "test_name",
+        "rust_formula", "observations",
+    )
+    binding = "".join(f"        {field}: {json.dumps(requirement[field])},\n" for field in binding_fields)
+    file = json.dumps(requirement["source_file"])
+    version = json.dumps(requirement["source_version"])
+    (consumer / "src/bin/validate-bindings.rs").write_text(
+        "use tokimori::xiryu::{validate_bindings, Binding, BindingError, Source};\n\n"
+        "fn main() -> std::process::ExitCode {\n"
+        f"    let file = {file};\n"
+        f"    let version = {version};\n"
+        f'    let text = include_str!(concat!("../../../", {file}));\n'
+        "    let source = Source { file, version, text };\n"
+        "    let binding = Binding {\n" + binding + "    };\n"
+        r"""
+    if let Err(error) = validate_bindings(&source, &[binding]) {
+        let line = match error {
+            BindingError::UnboundDeclaration { line }
+            | BindingError::DuplicateDeclarationId { line, .. }
+            | BindingError::UnsupportedLine { line } => Some(line),
+            _ => None,
+        };
+        let declaration_id = line
+            .and_then(|line| {
+                source.text.lines().take(line).skip(line.saturating_sub(2)).find_map(|line| {
+                    line.trim().strip_prefix("#:")?.trim().strip_prefix("id:").map(str::trim)
+                })
+            })
+            .unwrap_or(binding.declaration_id);
+        eprintln!("{file}: {declaration_id}: {error:?}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+"""
+    )
+    run(consumer, "cargo", "run", "--quiet", "--bin", "validate-bindings")
+    return consumer, requirement
+
+
+def check_delivery_integration(directory, consumer, doc, report):
+    lib = block(doc, "rust", "pub fn apply(")
+    model = block(doc, "rust", "impl Model for Delivery")
+    test_name = DELIVERY_REQUIREMENT["test_name"]
+    tests = block(doc, "rust", f"fn {test_name}()")
+    transition = block(doc, "rust", "fn delivery_transitions_match_spec()")
     (consumer / "tests/document.rs").write_text(
         "mod delivery {\n" + lib + "}\n" + model + tests + transition
     )
-    counts = test_counts(run(consumer, "cargo", "test", "--test", "document"))
+    test_output = run(consumer, "cargo", "test", "--color", "never", "--test", "document")
+    counts = test_counts(test_output)
     expected = {"passed": 4, "ignored": 0, "filtered": 0}
     if counts != expected:
         raise Failure(f"delivery document tests: expected {expected}, got {counts}")
+    test_lines = set(test_output.splitlines())
+    for name in (test_name, DELIVERY_REQUIREMENT["trigger_test"],
+                 "delivery_retry_branch_reachable", "delivery_transitions_match_spec"):
+        if f"test {name} ... ok" not in test_lines:
+            raise Failure(f"delivery document tests: expected {name} to pass")
     report["tests"] = counts
 
     faulty = replace_once(lib, "(Retrying, Finish) => Some(Done)",
@@ -125,12 +209,54 @@ def check_delivery_integration(directory, doc, report):
     prefix, assertion, _ = tests.partition("    assert!(")
     if not assertion or "let verdict = check(" not in prefix:
         raise Failure("expected the documented response check before its assertion")
-    main = replace_once(prefix, "#[test]\nfn req_delivery_01_complete()", "fn main()")
-    (consumer / "src/main.rs").write_text(
-        "mod delivery {\n" + faulty + "}\n" + model + main + r"""
-    let Verdict::Violated(witness) = verdict else {
-        panic!("REQ_DELIVERY_01: the retry fault must violate the response property");
+    main = replace_once(prefix, f"#[test]\nfn {test_name}()", "fn main()")
+    main += r"""
+    let response = tokimori::check_response(&Delivery, Phase::Pending, Phase::Done).expect(ID);
+    assert_eq!(
+        std::mem::discriminant(&response.verdict),
+        std::mem::discriminant(&verdict),
+        "{ID}: check_response disagrees with check",
+    );
+    if let Some(path) = &response.trigger_path {
+        path.replay(&Delivery).expect(ID);
+        assert_eq!(path.states.last(), Some(&Phase::Pending), "{ID}: wrong trigger");
+    }
+    let status = match response.verdict {
+        Verdict::Holds => "Holds",
+        Verdict::Violated(witness) => {
+            witness.replay(&Delivery).expect(ID);
+            "Violated"
+        }
     };
+    println!(
+        "{{\"verdict\":\"{status}\",\"trigger_reachable\":{}}}",
+        response.trigger_path.is_some(),
+    );
+"""
+    retry_trace = r"""
+    let Verdict::Violated(witness) = verdict else {
+        panic!("{ID}: the retry fault must violate the response property");
+    };
+    let trace = tokimori::xiryu::export_trace(
+        &Delivery,
+        &witness,
+        |state| vec![format!("{state:?}")],
+        |from, step, to| {
+            use Phase::*;
+            use tokimori::Step;
+            let action = match (from, step, to) {
+                (Idle, Step::Action(Command::Submit), Pending) => "submit",
+                (Pending, Step::Action(Command::DeferOnce), Retrying) => "defer_once",
+                (Pending, Step::Action(Command::Finish), Done) => "finish",
+                (Retrying, Step::Action(Command::Finish), Done | Retrying) => "finish_retry",
+                (Done, Step::Stutter, Done) => "done_loop",
+                _ => return Vec::new(),
+            };
+            vec![action.into()]
+        },
+    ).expect(ID);
+    println!("{trace}");
+
     let states = witness.path.states;
     let steps = witness.path.steps;
     let loop_start = witness.loop_start;
@@ -153,19 +279,37 @@ def check_delivery_integration(directory, doc, report):
         };
         println!("{action} {:?}", states[1]);
     }
-}
 """
-    )
-    loop_start, initial, *edges = run(consumer, "cargo", "run", "--quiet").splitlines()
+    implementation = {}
+    for name, src, extra, expected_verdict in (
+        ("delivery", lib, "", "Holds"),
+        ("retry", faulty, retry_trace, "Violated"),
+    ):
+        (consumer / f"src/bin/{name}.rs").write_text(
+            "mod delivery {\n" + src + "}\n" + model + main + extra + "}\n"
+        )
+        response, *output = run(consumer, "cargo", "run", "--quiet", "--bin", name).splitlines()
+        implementation[name] = json.loads(response)
+        if (implementation[name]["verdict"] != expected_verdict
+                or implementation[name]["trigger_reachable"] is not True):
+            raise Failure(f"{name}: expected {expected_verdict} with a reachable trigger, "
+                          f"got {implementation[name]}")
+        if name == "retry":
+            exported, loop_start, initial, *edges = output
+
     trace_steps = [{"state": {"state": initial}}]
     for edge in edges:
         action, state = edge.split()
         trace_steps.append({"action": action, "state": {"state": state}})
-    trace = {"steps": trace_steps, "loop_start": int(loop_start)}
+    trace = json.loads(exported)
+    replayed = {"steps": trace_steps, "loop_start": int(loop_start)}
+    if json.dumps(trace, sort_keys=True) != json.dumps(replayed, sort_keys=True):
+        raise Failure(f"delivery counterexample export disagrees with independent replay: {trace}")
     trace_file = "tokimori-counterexample.json"
-    (directory / trace_file).write_text(json.dumps(trace))
+    (directory / trace_file).write_text(exported + "\n")
     report["counterexample"] = trace
     report["trace_checks"] = check_traces(directory, trace_file)
+    return implementation
 
 
 def test_counts(output):
@@ -281,16 +425,30 @@ def check(args, result):
     if not args.quick:
         result["metrics_target"] = target
     if args.scope != "rust":
-        doc = (ROOT / "docs/delivery.md").read_text()
+        raw_doc = (ROOT / "docs/delivery.md").read_bytes().decode()
+        doc = raw_doc.replace("\r\n", "\n")
+        try:
+            spec = block(raw_doc, "dsl", "")
+        except Failure as error:
+            raise Failure(f"{DELIVERY_REQUIREMENT['requirement_id']}: {error}") from error
         with tempfile.TemporaryDirectory(prefix="tokimori-") as tmp:
             directory = Path(tmp)
-            result["xiryu"] = check_spec(directory, doc)
+            if has_crate:
+                consumer, requirement = delivery_consumer(directory, spec)
+            result["xiryu"] = check_spec(directory, doc, spec)
             example_crate(directory, doc)
             result["example"] = {}
             check_rust(directory, result["example"], args.quick or target != "example")
             if has_crate:
-                result["delivery_integration"] = {}
-                check_delivery_integration(directory, doc, result["delivery_integration"])
+                integration = result["delivery_integration"] = {}
+                implementation = check_delivery_integration(directory, consumer, doc, integration)
+                result["requirements"] = [{
+                    **requirement,
+                    "formal": {name: row["status"] for name, row in result["xiryu"].items()},
+                    "implementation": implementation,
+                    "counterexample": integration["counterexample"],
+                    "trace_checks": integration["trace_checks"],
+                }]
     if args.scope != "example" and has_crate:
         result["crate"] = {}
         check_rust(ROOT, result["crate"], args.quick)

@@ -8,7 +8,7 @@ enum Phase {
     Done,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Command {
     Submit,
     DeferOnce,
@@ -77,6 +77,32 @@ fn print_counterexample(lasso: &Lasso<Phase, Command>) {
     println!("    {last:?} ↩ [{}]", lasso.loop_start);
 }
 
+#[cfg(feature = "xiryu")]
+fn print_xiryu_trace(model: &Delivery, lasso: &Lasso<Phase, Command>) {
+    use tokimori::{xiryu::export_trace, Step};
+    use Command::*;
+    use Phase::*;
+
+    let trace = export_trace(
+        model,
+        lasso,
+        |state| vec![format!("{state:?}")],
+        |from, step, to| {
+            let action = match (from, step, to) {
+                (Idle, Step::Action(Submit), Pending) => "submit",
+                (Pending, Step::Action(DeferOnce), Retrying) => "defer_once",
+                (Pending, Step::Action(Finish), Done) => "finish",
+                (Retrying, Step::Action(Finish), Done | Retrying) => "finish_retry",
+                (Done, Step::Stutter, Done) => "done_loop",
+                _ => return Vec::new(),
+            };
+            vec![action.into()]
+        },
+    )
+    .expect("export the replayed delivery counterexample");
+    println!("{trace}");
+}
+
 fn main() {
     println!("REQ_DELIVERY_01  G(Pending → F Done)");
     let response = atom(Phase::Pending)
@@ -108,6 +134,8 @@ fn main() {
                     .all(|state| *state == Phase::Retrying));
                 println!("{label}: Pending is reachable and the response property is violated");
                 print_counterexample(&lasso);
+                #[cfg(feature = "xiryu")]
+                print_xiryu_trace(&model, &lasso);
             }
         }
     }
