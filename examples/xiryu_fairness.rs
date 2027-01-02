@@ -35,6 +35,7 @@ use State::{Busy, Done, Never, Ready};
 
 struct Machine {
     spec: &'static str,
+    initial: State,
     edges: &'static [(State, Action, State)],
 }
 
@@ -44,7 +45,7 @@ impl Model for Machine {
     type Atom = State;
 
     fn initial(&self) -> Vec<State> {
-        vec![Ready]
+        vec![self.initial]
     }
 
     fn successors(&self, state: &State) -> Vec<(Action, State)> {
@@ -69,6 +70,7 @@ transition back: busy -> ready
 transition take: ready -> done
 transition hold: done -> done
 ",
+    initial: Ready,
     edges: &[
         (Ready, Wait, Busy),
         (Busy, Back, Ready),
@@ -86,6 +88,7 @@ transition wait: ready -> ready
 transition take: ready -> done
 transition hold: done -> done
 ",
+    initial: Ready,
     edges: &[
         (Ready, Wait, Ready),
         (Ready, Take, Done),
@@ -104,6 +107,7 @@ transition back: busy -> ready
 transition take: ready -> done
 transition hold: done -> done
 ",
+    initial: Ready,
     edges: &[
         (Ready, Wait, Busy),
         (Ready, Rush, Busy),
@@ -122,10 +126,28 @@ transition wait: ready -> busy
 transition back: busy -> ready
 transition take: ready -> done
 ",
+    initial: Ready,
     edges: &[
         (Ready, Wait, Busy),
         (Busy, Back, Ready),
         (Ready, Take, Done),
+    ],
+};
+
+/// Every run visits `done` once and then waits at `ready` forever.
+const RELAPSE: Machine = Machine {
+    spec: "\
+states ready, busy, done
+initial busy
+transition take: busy -> done
+transition back: done -> ready
+transition wait: ready -> ready
+",
+    initial: Busy,
+    edges: &[
+        (Busy, Take, Done),
+        (Done, Back, Ready),
+        (Ready, Wait, Ready),
     ],
 };
 
@@ -176,7 +198,7 @@ const fn case(
     }
 }
 
-const CASES: [Case; 13] = [
+const CASES: [Case; 15] = [
     case("none", &SCHEDULER, "", Violated),
     case("weak_take", &SCHEDULER, WEAK_TAKE, Violated),
     case("strong_take", &SCHEDULER, STRONG_TAKE, Holds),
@@ -190,6 +212,12 @@ const CASES: [Case; 13] = [
     case("patient_weak", &PATIENT, WEAK_TAKE, Holds),
     case("parallel", &PARALLEL, STRONG_PARALLEL, Violated),
     case("terminal", &TERMINAL, STRONG_TAKE, NoFairExecutions),
+    // Visiting `done` once satisfies `inevitable` and leaves a later `ready` unanswered.
+    case("relapse_inevitable", &RELAPSE, "", Holds),
+    Case {
+        property: RESPONSE,
+        ..case("relapse_response", &RELAPSE, "", Violated)
+    },
     // One of the two searches stops early below, so the results are not comparable.
     Case {
         steps: 1,
@@ -228,21 +256,29 @@ fn action(name: &str) -> Action {
     }
 }
 
-/// Turns the extracted property and assumptions into the input of a fair check.
-fn requirement(inventory: &Inventory<'_>) -> (Formula<State>, Vec<Fairness<State, Action>>) {
-    let mut formulas = Vec::new();
+/// The ID and meaning of the extracted property, and the input of a fair check.
+type Requirement<'a> = (
+    &'a str,
+    Property<'a>,
+    Formula<State>,
+    Vec<Fairness<State, Action>>,
+);
+
+fn requirement<'a>(inventory: &Inventory<'a>) -> Requirement<'a> {
+    let mut properties = Vec::new();
     let mut fairness = Vec::new();
     for declaration in &inventory.declarations {
         match &declaration.meaning {
             Meaning::Property { property, scope } => {
                 assert_eq!(scope.terminal, TerminalSemantics::InfinitePathsOnly);
-                formulas.push(match property {
+                let formula = match property {
                     Property::Eventually(goal) => atom(state(goal)).eventually(),
                     Property::Response { trigger, response } => atom(state(trigger))
                         .implies(atom(state(response)).eventually())
                         .globally(),
                     other => panic!("no Rust formula for {other:?}"),
-                });
+                };
+                properties.push((declaration.id, property.clone(), formula));
             }
             Meaning::Assumption { assumption, .. } => fairness.push(match assumption {
                 Assumption::Justice(name) => Fairness::Justice(state(name)),
@@ -253,8 +289,9 @@ fn requirement(inventory: &Inventory<'_>) -> (Formula<State>, Vec<Fairness<State
             Meaning::Unsupported { reason } => panic!("{}: {reason}", declaration.id),
         }
     }
-    assert_eq!(formulas.len(), 1, "each case has one property");
-    (formulas.remove(0), fairness)
+    assert_eq!(properties.len(), 1, "each case has one property");
+    let (id, property, formula) = properties.remove(0);
+    (id, property, formula, fairness)
 }
 
 fn name(value: &dyn Debug) -> Vec<String> {
@@ -275,7 +312,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             text: &text,
         };
         let inventory = extract_inventory(&source).map_err(|error| format!("{file}: {error:?}"))?;
-        let (formula, fairness) = requirement(&inventory);
+        let (id, property, formula, fairness) = requirement(&inventory);
 
         let options = CheckOptions {
             terminal: TerminalSemantics::InfinitePathsOnly,
@@ -306,7 +343,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Err(error) => return Err(format!("{file}: {error:?}").into()),
         };
         println!(
-            "{}: InfinitePathsOnly {fairness:?} -> {outcome:?}",
+            "{}: {id} {property:?} InfinitePathsOnly {fairness:?} -> {outcome:?}",
             case.name
         );
         assert_eq!(outcome, case.expected, "{}", case.name);

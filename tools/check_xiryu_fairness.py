@@ -21,6 +21,12 @@ STATUSES = {
     "VACUOUS": (3, "fair_run", "not a proof (nothing checked): no fair infinite run of {steps} steps exists"),
     "INCONCLUSIVE": (3, "ltl_completeness", "not a proof (bounded only): no fair lasso of {steps} steps "),
 }
+# The declaration in the specification and the meaning that Tokimori extracts from it.
+PROPERTIES = {
+    "R_DONE": ("inevitable state == done", 'Eventually("done")'),
+    "R_ANSWER": ("leads_to state == ready -> state == done",
+                 'Response { trigger: "ready", response: "done" }'),
+}
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,8 @@ CASES = {
     "patient_weak": Case("[Weak(Take)]", "VERIFIED", "Holds"),
     "parallel": Case("[Strong(Wait), Strong(Rush)]", "VIOLATION", "Violated"),
     "terminal": Case("[Strong(Take)]", "VACUOUS", "NoFairExecutions"),
+    "relapse_inevitable": Case("[]", "VERIFIED", "Holds"),
+    "relapse_response": Case("[]", "VIOLATION", "Violated", property="R_ANSWER"),
     "one_step": Case("[Strong(Take)]", "VACUOUS", "Holds", steps=1,
                      limit="xiryu found no fair run within its bound"),
     "three_steps": Case("[Strong(Take)]", "INCONCLUSIVE", "Holds", steps=3,
@@ -91,7 +99,7 @@ def tokimori_results(directory):
     require(result.returncode == 0, "Tokimori", result.stderr.strip())
     observed = {}
     for line in result.stdout.splitlines():
-        match = re.fullmatch(r"(\w+): (\w+) (\[.*\]) -> (\w+)", line)
+        match = re.fullmatch(r"(\w+): (\w+) (.+) (\w+) (\[.*\]) -> (\w+)", line)
         require(match, "Tokimori", f"unexpected output: {line}")
         name, *row = match.groups()
         require(name not in observed, name, "duplicate result")
@@ -99,8 +107,14 @@ def tokimori_results(directory):
     require(observed.keys() == CASES.keys(), "Tokimori",
             f"missing or unexpected cases: {sorted(observed.keys() ^ CASES.keys())}")
     for name, case in CASES.items():
-        expected = ("InfinitePathsOnly", case.assumptions, case.tokimori)
+        declaration, meaning = PROPERTIES[case.property]
+        expected = (case.property, meaning, "InfinitePathsOnly", case.assumptions, case.tokimori)
         require(observed[name] == expected, name, f"expected {expected}, got {observed[name]}")
+        lines = (directory / f"{name}.dsl").read_text().splitlines()
+        declared = [(before, line) for before, line in zip(lines, lines[1:])
+                    if line.startswith(("inevitable", "leads_to"))]
+        require(declared == [(f"#: id: {case.property}", declaration)], name,
+                f"expected only {case.property} `{declaration}`, got {declared}")
         trace = directory / f"{name}.json"
         require(trace.exists() == (case.tokimori == "Violated"), name,
                 "a trace must exist exactly for a violation")
@@ -144,14 +158,14 @@ def check(xiryu, directory):
         require(agree == (case.limit is None), name, "the verdicts disagree")
         if case.tokimori == "Violated":
             trace = check_trace(xiryu, directory, name, name)
-            violated = [entry.get("id") for entry in trace.get("violated_properties") or []]
+            violated = [(entry.get("id"), entry.get("expr")) for entry in trace.get("violated_properties") or []]
             require(
                 trace.get("status") == "PROPERTY_VIOLATED" and trace["exit_code"] == 1
                 and trace.get("check_init") is True and trace.get("action_inference_used") is False
-                and trace.get("fairness_outcome") == "fair" and violated == [case.property],
+                and trace.get("fairness_outcome") == "fair" and violated == [(case.property, PROPERTIES[case.property][0])],
                 name, f"xiryu did not confirm the counterexample: {trace}",
             )
-        print(f"{name}: assumptions {case.assumptions}")
+        print(f"{name}: {PROPERTIES[case.property][0]}, assumptions {case.assumptions}")
         print(f"  xiryu: {case.xiryu} (exit {row['exit_code']}, {row['mode']}, steps {row['steps']})")
         print(f"    scope: {row['scope']}")
         print(f"    excluded: {row['unmodeled']}")
@@ -171,6 +185,11 @@ def check(xiryu, directory):
           f"rejected, {len(CASES) - compared} results not comparable")
 
 
+def executable(path):
+    # Commands run in a temporary directory. A bare name is still looked up on PATH.
+    return os.path.abspath(path) if os.path.dirname(path) else path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xiryu", default=os.environ.get("XIRYU", "xiryu"),
@@ -178,7 +197,7 @@ def main():
     arguments = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory(prefix="tokimori-xiryu-fairness-") as work:
-            check(arguments.xiryu, Path(work))
+            check(executable(arguments.xiryu), Path(work))
     except (Failure, OSError) as error:
         print(error, file=sys.stderr)
         return 1

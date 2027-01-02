@@ -157,10 +157,13 @@ name `X` stands for the observation `state == X`.
   `initial` and the unique transition name.
 - **Not listed.** `mode`, `steps` and `states` must be present but are not declarations. The
   profile fixes the mode. `steps` bounds xiryu's search and not the executions. `states` only
-  declares names, which the adapter checks. An edit to any of them still changes the revision.
+  declares names, which the adapter checks. An edit that changes only these lines leaves the
+  declarations as they were, so validation reports it only if `version` changes too. The adapter does
+  not compute the version. Supply a digest of the source text, or update the version with every edit.
 - **Coverage.** xiryu applies each fairness line to every property in the file, wherever it is
   written. Each assumption therefore lists all property IDs in `applies_to`. Put a property that
-  needs other assumptions in another source.
+  needs other assumptions in another source. The inventory therefore grows with the number of
+  assumptions times the number of properties.
 - **Scope.** Every property has `TerminalSemantics::InfinitePathsOnly` and `Idling::AsModeled`.
   xiryu's LTL excludes runs that end in deadlock and adds no waiting steps.
 - **Requirement IDs.** The profile has no annotation for them, so `requirement_ids` is empty. Record
@@ -293,14 +296,17 @@ Every row uses `mode ltl_complete` and `TerminalSemantics::InfinitePathsOnly`.
 | `patient_weak`: `wait` stays at `ready` | `weak_fair take` | 20 | `VERIFIED` (0) | `Holds` |
 | `parallel`: `wait` and `rush` share an edge | `strong_fair wait`, `strong_fair rush` | 20 | `VIOLATION` (1) | `Violated` |
 | `terminal`: `done` has no transition | `strong_fair take` | 20 | `VACUOUS` (3) | `NoFairExecutions` |
+| `relapse_inevitable`: `busy`, `done`, then `ready` forever | None | 20 | `VERIFIED` (0) | `Holds` |
+| `relapse_response`: the same run with the property of `response` | None | 20 | `VIOLATION` (1) | `Violated` |
 
 The `wait`–`back` cycle enables `take` only at `ready` and never takes it. Strong fairness excludes
 this cycle and weak fairness does not. If `wait` stays at `ready`, `take` is always enabled and weak
 fairness is enough. In `justice_never`, the state `never` is unreachable. In `terminal`, strong
 fairness removes the only cycle, and the run that takes `take` ends. Both leave no eligible run,
-which is not a successful property.
+which is not a successful property. In the two `relapse` cases the only run visits `done` once. That
+satisfies `inevitable` and leaves the later `ready` unanswered, so the two property forms differ.
 
-For each violation, the script also passes the Rust counterexample to `xiryu trace check`. xiryu
+For every case, the script checks the property's ID, declaration and extracted meaning. For each violation, the script also passes the Rust counterexample to `xiryu trace check`. xiryu
 must accept it as a fair run that violates the declared property. As a control, xiryu must reject
 the `weak_take` counterexample as an unfair lasso under `strong_fair take`.
 
@@ -317,8 +323,9 @@ comparable. They repeat `strong_take` with other bounds.
 | `rust_limit` | `steps 20`, one model state in Rust | `VERIFIED` (0) | `Err(CheckError::LimitExceeded)` |
 
 `VACUOUS` means that xiryu found no fair lasso with exactly `steps` transitions. It can miss a longer
-one, while `NoFairExecutions` covers every length. Confirm an empty result with an argument about
-the model, as above, or with a larger bound.
+one, while `NoFairExecutions` covers every length. A larger bound can reveal a fair run, but another
+`VACUOUS` result does not establish that there is none. To conclude that, give an argument about the
+model, as above, or justify that the bound is complete for it.
 
 Read xiryu's `scope` and `unmodeled` fields with each status. The script prints both. `VERIFIED`
 reports an unbounded result over the fair runs and excludes runs that end in deadlock. A `VIOLATION`
