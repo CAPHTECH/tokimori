@@ -4,7 +4,7 @@ Use this reference when a specification has several declarations or assumptions 
 
 ## Build the two sides separately
 
-1. **Inventory.** List every declaration in scope with its file, revision, ID, line, text and meaning. Use an adapter if the language has one. Otherwise write the list from the source. Do not derive it from the existing tests, because that hides omissions.
+1. **Inventory.** List every declaration in scope with its file, revision, ID, line, text and meaning. Use an adapter if the language has one: the optional features `xiryu`, `tla`, `quint` and `alloy` each read a [documented subset](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/README.md#where-to-start). Otherwise write the list from the source. Check the source with its own tool first. Do not derive it from the existing tests, because that hides omissions.
 2. **Mapping.** Record the Rust model, the observation for each predicate, the action for each fairness assumption, and the test, scope and assumptions for each property. Repeat the reviewed revision, line and text, so that a later edit is reported as stale.
 3. **Validation.** Run `tokimori::mapping::validate` in a test. Resolve each diagnostic from the specification or the review. Do not edit the inventory to silence one.
 
