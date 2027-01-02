@@ -218,7 +218,7 @@ paragraph separator is refused too, because it can hide text from a reviewer.
 |---|---|
 | `EmptySourceField` | The file or version is blank. |
 | `MissingDirective` | `mode`, `steps`, `states` or `initial` is absent. |
-| `UnsupportedLine` | The line is outside the profile, repeats a header, or is an annotation that is malformed or not directly above a property or fairness line. |
+| `UnsupportedLine` | The line is outside the profile, repeats a header, lists a state twice, or is an annotation that is malformed or not directly above a property or fairness line. |
 | `NoProperties` | There is no property line of any form. |
 | `MissingDeclarationId` | A property or fairness line has no annotation. |
 | `DuplicateDeclarationId` | Two declarations have the same ID. Annotations, transition names and `initial` share one set. |

@@ -207,8 +207,8 @@ impl fmt::Display for Diagnostic<'_> {
 /// executions and a search error. Executions in a message have been replayed on the model.
 ///
 /// The text depends only on the arguments. The order of the rows in the mapping and in
-/// [`Config::triggers`] does not affect it. The file uses the `tokimori` crate with its default
-/// features. The model expression must give an owned value. The model's `State` needs
+/// [`Config::triggers`] does not affect it. The generated text uses the `tokimori` crate with
+/// its default features. Mapped expressions and imports can need others. The model expression must give an owned value. The model's `State` needs
 /// [`Debug`](fmt::Debug), and its `Action` needs [`Debug`](fmt::Debug) and [`Eq`].
 ///
 /// # Errors

@@ -844,8 +844,8 @@ fn diagnostics_have_a_one_line_text_form() {
         (Invalid, Subject::Field("a\nb"), r"invalid field `a\nb`"),
         (
             Unknown,
-            Subject::Predicate("two\nlines \u{1b}é"),
-            r"unknown predicate `two\nlines \u{1b}é`",
+            Subject::Predicate("two\nlines \u{1b}é\u{2028}\u{2029}"),
+            r"unknown predicate `two\nlines \u{1b}é\u{2028}\u{2029}`",
         ),
         (Unknown, Subject::Declaration, "unknown declaration"),
         (Mismatched, Subject::Binding, "mismatched binding kind"),

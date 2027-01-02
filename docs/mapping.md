@@ -142,8 +142,9 @@ both the declaration and the test are unknown.
 orders.md:8: missing assumption `R-TAKE` (declaration `R-DONE`, test `done_eventually`)
 ```
 
-The location comes first, then the category in lowercase, then the subject. A control character in
-a name is written with its Rust escape from `char::escape_default`, so the text stays on one line.
+The location comes first, then the category in lowercase, then the subject. A control character, a
+line separator (U+2028) or a paragraph separator (U+2029) in a name is written with its Rust escape
+from `char::escape_default`, so the text stays on one line.
 Subjects are written as ``field `name` ``, `` `list[index].field` `` for a `Row`, ``source `file` ``, `declaration`, `binding kind`, `property`,
 `terminal policy`, `idling policy`, ``assumption `id` ``, ``target property `id` ``,
 ``predicate `name` `` and ``action `name` ``.

@@ -400,6 +400,17 @@ fn any_other_line_is_a_located_error() {
 }
 
 #[test]
+fn a_state_is_listed_once() {
+    let text = SCHEDULER.replace("states ready, busy,", "states ready, busy, ready,");
+    assert_ne!(text, SCHEDULER);
+    let line = 1 + text
+        .lines()
+        .position(|line| line.starts_with("states"))
+        .unwrap();
+    assert_eq!(extract(&text), Err(ExtractError::UnsupportedLine { line }));
+}
+
+#[test]
 fn hidden_line_breaks_are_errors_even_in_comments() {
     // xiryu rejects these characters. A viewer may show a directive that a comment hides.
     for separator in [

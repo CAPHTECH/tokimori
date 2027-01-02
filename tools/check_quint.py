@@ -133,6 +133,13 @@ def graph_module(states, transitions):
             f"always(enabled({action}) iff (phase, logged)"
             f".in({members(row(source) for source, _ in edges)}))"
         )
+        # `Steps` ignores a step that changes nothing. In an execution that stays at a source, the
+        # action is unfair only if it can still change the state.
+        for index, (source, _) in enumerate(edges):
+            definitions[f"{action}Changes{index}"] = (
+                f"eventually(always((phase, logged) == ({', '.join(row(source))})))"
+                f" implies not(weakFair({action}, (phase, logged)))"
+            )
     lines = [f"  temporal {name} = {body}" for name, body in definitions.items()]
     text = "\n".join(["module graph {", '  import delivery.* from "./delivery"', *lines, "}", ""])
     return text, list(definitions)

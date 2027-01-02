@@ -190,7 +190,8 @@ pub enum ExtractError {
     EmptySourceField { field: &'static str },
     /// One of the profile's required header directives is absent.
     MissingDirective { directive: &'static str },
-    /// The line is outside the profile, repeats a header directive, or is a misplaced annotation.
+    /// The line is outside the profile, repeats a header directive, lists a state twice, or is a
+    /// misplaced annotation.
     UnsupportedLine { line: usize },
     /// The source has no property declaration.
     NoProperties,

@@ -283,7 +283,7 @@ fn halted_outbox_runs_again() {
 // Requirements: "REQ-OPERATION"
 // Property: reachable "halted"
 // Reviewed formula: "find_state(Halted)"
-// Executions: every finite path
+// Executions: some finite path
 // Predicate "halted": Seen::In(Phase::Halted), observes "the current phase"
 #[::core::prelude::v1::test]
 fn outbox_can_halt() {
