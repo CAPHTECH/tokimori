@@ -3,6 +3,7 @@
 use std::hash::Hash;
 
 mod engine;
+pub mod mapping;
 
 #[cfg(feature = "xiryu")]
 pub mod xiryu;
@@ -185,7 +186,7 @@ pub struct Limits {
 }
 
 /// How terminal model states contribute to an infinite execution.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum TerminalSemantics {
     /// Repeat the terminal state's labels with a synthetic [`Step::Stutter`].
     #[default]
