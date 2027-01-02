@@ -953,6 +953,159 @@ fn the_configuration_grammar_is_closed() {
 }
 
 #[test]
+fn a_carriage_return_without_a_line_feed_is_an_error() {
+    // TLC ends the line at the CR. It then reads the fairness, which changes its verdict for Live
+    // from 13 to 0, and the invariant, which changes the exit code to 12.
+    for (from, to, line) in [
+        ("y = 0\n", "y = 0 \\* note\r  /\\ WF_vars(Up)\n", 6),
+        ("x = 0 /\\ y = 0", "x = 0\r /\\ y = 0", 6),
+        ("Low == x <= N", "(* one\n two\r *)\nLow == x <= N", 12),
+        ("====\n", "====\r", 14),
+    ] {
+        let module = BASE.replacen(from, to, 1);
+        assert_ne!(module, BASE);
+        assert_eq!(
+            read(&module, BASE_CONFIG),
+            Err(("Base.tla", line, ErrorKind::Syntax)),
+            "{module:?}"
+        );
+    }
+    let hidden = format!("{BASE_CONFIG}\\* note\rINVARIANT High\n");
+    config_error(&hidden, 5, ErrorKind::Syntax);
+}
+
+#[test]
+fn only_the_header_that_tlc_reads_is_accepted() {
+    use ErrorKind::Syntax;
+    let before = |text: &str| format!("{text}{BASE}");
+    // TLC reads the module in the block comment. It cannot parse the one in the line comment.
+    for (comment, line) in [
+        ("(* ---- MODULE Base ----\nLow == x = 5\n==== *)\n", 1),
+        ("\\* ---- MODULE Base ----\n", 1),
+        ("\n(* old\n   ------MODULE Base ---- *)\n", 3),
+    ] {
+        let module = before(comment);
+        assert_eq!(
+            read(&module, BASE_CONFIG),
+            Err(("Base.tla", line, Syntax)),
+            "{comment}"
+        );
+    }
+    for comment in ["\\* MODULE Base\n", "(* ------ *)\n", "\n(* a\n b *)\n"] {
+        assert!(read(&before(comment), BASE_CONFIG).is_ok(), "{comment}");
+    }
+    // After the header, a comment can contain another one.
+    let module = replaced(BASE, "CONSTANT N", "(* ---- MODULE Old ---- *)\nCONSTANT N");
+    assert!(read(&module, BASE_CONFIG).is_ok());
+
+    // TLC accepts an indented header and most of these names. The subset does not.
+    assert_eq!(
+        read(&before("\n  "), BASE_CONFIG),
+        Err(("Base.tla", 2, Syntax))
+    );
+    for name in ["ASSUME", "LOCAL", "THEOREM", "MODULE", "LET", "IN", "12"] {
+        module_error("MODULE Base", &format!("MODULE {name}"), 1, Syntax);
+    }
+    for name in ["TYPE", "CASE", "1a"] {
+        let module = replaced(BASE, "MODULE Base", &format!("MODULE {name}"));
+        assert!(read(&module, BASE_CONFIG).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn symbols_are_split_as_in_tlc() {
+    // TLC reads the hidden fairness in each of these bodies and then reports no error for Live.
+    let hidden = replaced(BASE, "Live ==", "Hidden == WF_vars(Up)\nLive ==");
+    for init in [
+        "y = 0 \\landHidden",
+        "y = 0/\\Hidden",
+        "y \\in{0}\\landHidden",
+        "y = 0 /\\WF_vars(Up)",
+        "y = 0 /\\ WF_ vars(Up)",
+        "y = 0 /\\ WF_\n  vars(Up)",
+    ] {
+        let module = replaced(&hidden, "x = 0 /\\ y = 0", init);
+        assert_eq!(
+            read(&module, BASE_CONFIG),
+            Err(("Base.tla", 6, ErrorKind::Level)),
+            "{init}"
+        );
+    }
+    // A longer word is another name.
+    let module = replaced(&hidden, "Live ==", "NotHidden == TRUE\nLive ==");
+    let module = replaced(&module, "x = 0 /\\ y = 0", "x = 0 \\landNotHidden");
+    assert!(read(&module, BASE_CONFIG).is_ok());
+
+    let spec = "Init/\\[][Next]_ vars/\\WF_ vars(Up)";
+    let module = replaced(BASE, "Init /\\ [][Next]_vars /\\ WF_vars(Up)", spec);
+    let module = replaced(&module, "Up \\/ Reset", "Up\\/Reset");
+    let module = replaced(&module, "<>High", "Low~>High");
+    let inventory = read(&module, BASE_CONFIG).unwrap();
+    assert_eq!(
+        meaning(&inventory, "WF_ vars(Up)"),
+        Meaning::Assumption {
+            assumption: Assumption::Weak("Up"),
+            applies_to: vec!["Low", "Live"],
+        }
+    );
+    assert_eq!(
+        meaning(&inventory, "Live"),
+        holds_under(Property::Response {
+            trigger: "Low",
+            response: "High",
+        })
+    );
+    module_error(
+        "WF_vars(Up)",
+        "WF_vars(Up)\n  /\\ WF_ vars(Up)",
+        11,
+        ErrorKind::Duplicate,
+    );
+}
+
+#[test]
+fn definitions_in_let_have_no_parameter_list() {
+    // TLC accepts all of these bodies. An infix definition has no parameter list, and its body is
+    // read for names and levels like any other.
+    for body in [
+        "LET F(n) == x <= n IN F(N)",
+        "LET f[n \\in 0..N] == x <= n IN f[N]",
+    ] {
+        module_error("x <= N", body, 11, ErrorKind::Syntax);
+    }
+    for body in ["LET n == N IN x <= n", "LET a ++ b == a + b IN x ++ 0 <= N"] {
+        let module = replaced(BASE, "x <= N", body);
+        assert!(read(&module, BASE_CONFIG).is_ok(), "{body}");
+    }
+}
+
+#[test]
+fn every_other_statement_word_is_an_error() {
+    // TLC accepts the first six. Each of them ends the list before it, so it is not a name.
+    for statement in [
+        "TYPE Low",
+        "TYPE_CONSTRAINT Low",
+        "CONSTRAINT Low",
+        "CONSTRAINTS Low",
+        "ACTION_CONSTRAINT Up",
+        "ACTION_CONSTRAINTS Up",
+        "ALIAS High",
+        "POSTCONDITION Low",
+    ] {
+        let config = format!("{BASE_CONFIG}{statement}\n");
+        config_error(&config, 5, ErrorKind::Syntax);
+        // Also for an operator of that name, on the line of the statement.
+        let word = statement.split(' ').next().unwrap();
+        let module = replaced(BASE, "Live ==", &format!("{word} == TRUE\nLive =="));
+        assert_eq!(
+            read(&module, &config),
+            Err(("Base.cfg", 5, ErrorKind::Syntax)),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn constants_follow_the_configuration() {
     let module = replaced(BASE, "CONSTANT N", "CONSTANTS N, Workers, Mode, Flag");
     let config = "CONSTANTS\nN = 1 Workers = {{w1}, {w2, w3},\n  {}}\nPROPERTIES Live \\* later\n\

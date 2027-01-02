@@ -100,11 +100,22 @@ Name == body
 ====
 ```
 
-- The header comes first. Only blank space and comments can follow the `====` line. Rows of `-` and
-  `=` have at least four characters. A name is an ASCII word of letters, digits and underscores
-  with at least one letter.
+- The header comes first and starts in the first column, although TLC accepts an indented header.
+  Comments can precede it. A comment there cannot contain a row of `-` followed by `MODULE`, because
+  TLC reads the module that starts in the comment.
+- Only blank space and comments can follow the `====` line. Rows of `-` and `=` have at least four
+  characters.
+- A name is an ASCII word of letters, digits and underscores with at least one letter. `LET`, `IN`
+  and the words that are forbidden in a body below cannot be names. This includes the module's
+  name, although TLC accepts most of them there.
 - `EXTENDS` occurs at most once. It can list `Naturals`, `Integers`, `Sequences` and `FiniteSets`.
-- Definitions have no parameters. `LET` with zero or more definitions is allowed in a body.
+- Definitions have no parameters. `LET` with zero or more definitions is allowed in a body. They
+  have no parameter list either, so `LET F(n) == ...` and `LET f[n \in S] == ...` are errors. An
+  infix definition such as `LET a ++ b == ...` is allowed.
+- Symbols need no space around them and are split as in TLC. `\landHidden` is `\land` and the name
+  `Hidden`, and `WF_ vars(A)` is a fairness formula.
+- Lines end with LF or CRLF, in the module and in the configuration. A CR without LF is an error,
+  also in a comment. TLC ends a line there, so the rest of a `\*` comment would be read as code.
 - Comments have the form `\* text` or `(* text *)`. The second form can span lines and nest. They
   are ignored, including a PlusCal algorithm. Strings stay on one line.
 - A body cannot contain `==` outside `LET ... IN`, a row of four `-` or `=`, or one of the words
@@ -152,9 +163,10 @@ PROPERTY Name ...           or PROPERTIES
 - A statement word cannot be a name or a value.
 - An operator is selected once. It cannot be the specification, `Init`, `Next`, `vars` or a named
   disjunct of `Next`.
-- The substitution `<-` and the statements `INIT`, `NEXT`, `CONSTRAINT`, `ACTION_CONSTRAINT`,
-  `SYMMETRY`, `VIEW`, `ALIAS`, `POSTCONDITION` and `CHECK_DEADLOCK` are errors. Several of them
-  change the executions that TLC explores.
+- The substitution `<-` and the statements `INIT`, `NEXT`, `CONSTRAINT`, `CONSTRAINTS`,
+  `ACTION_CONSTRAINT`, `ACTION_CONSTRAINTS`, `TYPE`, `TYPE_CONSTRAINT`, `SYMMETRY`, `VIEW`, `ALIAS`,
+  `POSTCONDITION` and `CHECK_DEADLOCK` are errors. Several of them change the executions that TLC
+  explores.
 
 An `Error` has the file, the line and an `ErrorKind`. See the [Rust API](../src/tla.rs) for the
 line that each kind reports.
