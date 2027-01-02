@@ -208,13 +208,16 @@ impl<'t, 'a> Reader<'t, 'a> {
         }
     }
 
-    /// Marks the definitions with an operator on steps in their body or behind a value in it.
+    /// Marks the definitions with an operator on steps in their body or behind a name in it.
     fn find_step_observers(&self) -> Vec<bool> {
         let mut users = vec![Vec::new(); self.declarations.len()];
         let mut pending = Vec::new();
         for (user, declaration) in self.declarations.iter().enumerate() {
             for index in self.named_in(declaration) {
-                if is_value(self.declarations[index].kind) {
+                // A `temporal` definition in another one is a premise, or the formula is unsupported.
+                let is_premise = declaration.kind == Kind::Temporal
+                    && self.declarations[index].kind == Kind::Temporal;
+                if !is_premise {
                     users[index].push(user);
                 }
             }
@@ -483,14 +486,6 @@ fn select(
         }
     }
     Ok(fields)
-}
-
-/// Whether a property depends on a definition of this kind if it names it.
-fn is_value(kind: Kind) -> bool {
-    matches!(
-        kind,
-        Kind::Val | Kind::PureVal | Kind::Def | Kind::Invariant | Kind::Observation
-    )
 }
 
 fn contains(declaration: &Declaration<'_, '_>, words: &[&str]) -> bool {
