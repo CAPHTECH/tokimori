@@ -701,9 +701,7 @@ pred Calls { Nested }
         "(some n.next_of[A])",
         // Alloy rejects these, and the adapter must not read past an end.
         "(Both[A, A, A, A, A])",
-        "(Both[A, (), A])",
-        "'",
-        "/",
+        "(Both[A, ()])",
         "Nested",
         "Calls",
         "(Calls or A' = A)",

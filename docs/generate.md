@@ -150,7 +150,7 @@ word, even inside a literal. A word is a maximal run of letters, digits and unde
 `char::is_alphanumeric`. A test function would otherwise hide an item with the same name from a
 glob import, and the expression would refer to the test. An import such as `use self::name as other;`
 would do the same through an alias. Rust reads U+212A, the Kelvin sign, as `K`, and so does this
-check. No other character turns into an ASCII one. The check does not expand macros. An invalid name is not also reported as a duplicate. The later declaration in inventory order is the
+check. No other character turns into an ASCII letter, digit or underscore. The check does not expand macros. An invalid name is not also reported as a duplicate. The later declaration in inventory order is the
 duplicate.
 
 `Display` writes one line. Strings use the same quoting as the generated file. A `Mapping`

@@ -372,7 +372,6 @@ fn any_other_line_is_a_located_error() {
         "transition skip: * -> done",
         "transition skip: ready, busy -> done",
         "transition skip:ready->done",
-        "initial 1ready",
         "transition skip: ready -> done set ok",
         "default_fairness weak",
         "Strong_fair take",
@@ -402,6 +401,17 @@ fn any_other_line_is_a_located_error() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn the_initial_state_is_one_name() {
+    let text = SCHEDULER.replace("initial ready\n", "initial 1ready\n");
+    assert_ne!(text, SCHEDULER);
+    let line = 1 + text
+        .lines()
+        .position(|line| line.starts_with("initial"))
+        .unwrap();
+    assert_eq!(extract(&text), Err(ExtractError::UnsupportedLine { line }));
 }
 
 #[test]

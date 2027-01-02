@@ -922,6 +922,41 @@ module m { // val fake = 1\r
         .all(|d| d.location.file == FILE.file));
 }
 
+/// Quint 0.35.1 finds the same declarations.
+#[test]
+fn a_match_ends_after_the_braces_with_its_cases() {
+    const MODULE: [&str; 14] = [
+        "type Phase = Idle | Busy(int)",
+        "type Alias = int",
+        "const N: int",
+        "assume _ = N > 0",
+        "assume bound = N > 0",
+        "pure def amount(p) = match p { | Idle => 0 | Busy(n) => n }",
+        "pure val large = 1_000 + 0xFF + 10",
+        "pure val one = 1",
+        "pure val twice = match match Busy(1) { | Idle => Idle | Busy(n) => Busy(n) } { | Idle => 0 | Busy(n) => n }",
+        "pure val two = 2",
+        "pure val inner = match Busy(1) { | Idle => 0 | Busy(n) => match Idle { | Idle => n | Busy(k) => k } }",
+        "pure val added = 1 + match Idle { | Idle => 0 | Busy(n) => n } + 1",
+        "var x: int",
+        "action init = x' = 0",
+    ];
+    // Nothing but spaces separates the declarations.
+    let text = format!(
+        "module m {{ {} action a = x' = one action step = any {{ a }} invariant t = x >= 0 }}\n",
+        MODULE.join(" ")
+    );
+    let inventory = read(&text, &["t"], &[]).unwrap();
+    let texts: Vec<_> = inventory
+        .declarations
+        .iter()
+        .filter(|d| !d.id.starts_with('$'))
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts[..MODULE.len()], MODULE);
+    assert_eq!(texts.len(), MODULE.len() + 3);
+}
+
 #[test]
 fn text_outside_the_supported_structure_is_an_error() {
     let source = |line: &str| {
@@ -937,6 +972,15 @@ fn text_outside_the_supported_structure_is_an_error() {
         ("val v = (x > 0", 3),
         ("val v = x > 0)", 3),
         ("val v = x # 0", 3),
+        ("val v = x { x }", 3),
+        ("val v = match x { | _ => 0 } { 1 }", 3),
+        ("val v = match x { | _ => 0 } 1", 3),
+        ("val v::w = 1", 3),
+        ("val 1 = 1", 3),
+        ("type T: int", 3),
+        ("assume b", 3),
+        ("var y", 3),
+        ("const N", 3),
         ("unknown v = 1", 3),
         ("action b = x' = 2 all { a }", 3),
         ("val v = \"x", 3),

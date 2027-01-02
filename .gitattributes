@@ -5,3 +5,5 @@ examples/alloy/*.als text eol=lf
 examples/quint/*.qnt text eol=lf
 examples/tla/* text eol=lf
 tests/tla/* text eol=lf
+# The harness extracts a specification and compares its digest.
+docs/delivery.md text eol=lf

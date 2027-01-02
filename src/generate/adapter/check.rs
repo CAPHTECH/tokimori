@@ -102,7 +102,7 @@ fn words<'a>(mapping: &Mapping<'a>, config: &Config<'a>) -> HashSet<Cow<'a, str>
 }
 
 /// Rust normalizes identifiers to NFC. That turns the Kelvin sign into `K`, and no other character
-/// into an ASCII one. Test names are ASCII.
+/// into an ASCII letter, digit or underscore. Test names have only those.
 fn as_rust_reads_it(word: &str) -> Cow<'_, str> {
     if word.contains('\u{212a}') {
         word.replace('\u{212a}', "K").into()
