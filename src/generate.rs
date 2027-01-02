@@ -141,12 +141,14 @@ pub enum Expression<'a> {
 pub enum Diagnostic<'a> {
     /// [`mapping::validate`] reported this. No other check ran.
     Mapping(mapping::Diagnostic<'a>),
-    /// An entry of [`Config::imports`] is not a single `use` item on one line.
+    /// An entry of [`Config::imports`] is not a single `use` item on one line, or it names the
+    /// private module `tokimori_generated` of the generated file.
     InvalidImport {
         /// The rejected entry.
         import: &'a str,
     },
-    /// The text cannot be a single expression on one line.
+    /// The text cannot be a single expression on one line, or it names the private module
+    /// `tokimori_generated` of the generated file.
     InvalidExpression {
         /// The rejected expression.
         expression: Expression<'a>,
@@ -156,8 +158,8 @@ pub enum Diagnostic<'a> {
         /// The property's declaration.
         declaration: &'a str,
     },
-    /// The test name is not a plain ASCII Rust identifier, it is a keyword in some edition, or it is
-    /// the name of the constant `TOKIMORI_LIMITS` in the generated file.
+    /// The test name is not a plain ASCII Rust identifier, it is a keyword in some edition, or a
+    /// mapped expression contains it as a word.
     InvalidTestName {
         /// The property's declaration.
         declaration: &'a str,
@@ -229,7 +231,8 @@ pub enum Status {
     Missing,
     /// The file is byte for byte the generated text.
     Current,
-    /// The file is unedited output of this generator for other inputs or another format.
+    /// The file is unedited output for other inputs, in a format version that this release knows.
+    /// The only known version is [`FORMAT`].
     Stale,
     /// The file has the [`MARKER`], and its format line or its digest is malformed, or the digest
     /// does not match its contents.

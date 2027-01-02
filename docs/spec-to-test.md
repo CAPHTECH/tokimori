@@ -136,13 +136,20 @@ adapter or handwritten list → Inventory ─┐
 review of Rust observations → Mapping  ──┘
 ```
 
-- The generator refuses the whole file if a declaration is missing, stale, ambiguous or
-  unsupported. Keep a handwritten test for a formula outside its subset, and leave that declaration
-  out of the generated inventory only after recording the reason.
+- The generator refuses the whole file if a declaration of the supplied inventory has a missing,
+  stale or ambiguous binding or is unsupported. It cannot see a declaration that the inventory
+  itself leaves out. Compare the inventory with the specification in review. Keep a handwritten
+  test for a formula outside the generator's subset, and leave that declaration out of the generated
+  inventory only after recording the reason.
 - Each test supplies the fairness assumptions and the terminal policy of its declaration, and
-  checks the expected trigger of a response separately from the verdict.
-- Identical inputs give identical files. A check in CI finds stale output. Handwritten and edited
-  files are never replaced.
+  checks the expected trigger of a response separately from the verdict. A `Reachable` test uses
+  neither, because it asks for a finite path and ignores the terminal policy.
+- Identical inputs give identical text. A check in CI finds stale output.
+- `generate` writes no files. Before you replace a file, call `status`. It reports a file as
+  handwritten if the first line is not the generator's marker, and as edited if the format line is
+  not a known version or the digest does not match the contents. Your command must leave such files
+  alone, as the [example](../examples/generate.rs) does. An edit that also updates the digest goes
+  unnoticed.
 
 [Generated tests](generate.md) describes the supported properties, the diagnostics, the file format
 and the review before generation.

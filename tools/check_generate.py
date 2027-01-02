@@ -182,8 +182,7 @@ FAULTS = (
     ),
     Fault(
         "the limit is too small", "worker_spec.rs",
-        "model_states: ::core::option::Option::None",
-        "model_states: ::core::option::Option::Some(1)",
+        "model_states: None", "model_states: Some(1)",
         dict.fromkeys(
             ("worker_finishes", "worker_is_never_lost"),
             "search error: LimitExceeded { resource: ModelStates, limit: 1 }",
@@ -638,24 +637,30 @@ def check_expressions(consumer):
         found = errors.count(f"cannot find value `{name}` in this scope")
         require(found == places, "capture", f"{name} is unresolved in {found} of {places} places")
 
-    plain = "            Scheduler,"
+    # A `return` can leave without a value, or with values for the whole test. The property would
+    # then be true, although the resource cannot be taken.
+    source = consumer.tests / "worker.rs"
+    faulty = changed(source, (", (Action::Take, State::Done)]", "]"))
+    everything = (
+        "(Scheduler, ::tokimori::Formula::truth(), [::tokimori::Fairness::Strong(Action::Take)])"
+    )
     for expression in ("Scheduler", "State::Done", "Action::Take"):
-        old = plain if expression == "Scheduler" else f"({expression})"
-        for leaving in ("if true { return } else { X }", "{ return }"):
-            new = old.replace(expression, leaving.replace("X", expression))
-            context = f"return in place of {expression}"
-            text = changed(worker, (old, new))
-            consumer.rejects({"worker_spec.rs": text}, context, "error[E0308]: mismatched types")
+        for attempt in (
+            f"if true {{ return }} else {{ {expression} }}", "{ return }",
+            f"if true {{ return {everything} }} else {{ {expression} }}",
+        ):
+            text = changed(worker, (f"(|| {expression})", f"(|| {attempt})"))
+            files = {"worker.rs": faulty, "worker_spec.rs": text}
+            consumer.rejects(files, f"{attempt} in place of {expression}", "error[E0")
 
     # Borrowing happens after the whole expression. Adding to a reference gives a faulty model.
-    model = consumer.tests / "worker.rs"
     addition = (
         "\nimpl std::ops::Add<bool> for Scheduler {\n    type Output = Scheduler;\n"
         "    fn add(self, _: bool) -> Scheduler {\n        self\n    }\n}\n"
     )
     files = {
-        "worker.rs": model.read_text(encoding="utf-8") + addition,
-        "worker_spec.rs": changed(worker, (plain, plain.replace(",", " + true,"))),
+        "worker.rs": source.read_text(encoding="utf-8") + addition,
+        "worker_spec.rs": changed(worker, ("(|| Scheduler)", "(|| Scheduler + true)")),
     }
     consumer.run(files, "worker_spec::")
 
@@ -707,7 +712,7 @@ def check_names(consumer):
         f'macro_rules! {name} {{ ($($any:tt)*) => {{ compile_error!("{name} was replaced") }} }}\n'
         for name in ("panic", "format")
     )
-    limit = "model_states: ::core::option::Option::Some(100)"
+    limit = "model_states: Some(100)"
     text = changed(
         outbox, (limit, limit.replace("100", "1")),
         ("use crate::outbox::", imports + "use crate::outbox::"),
@@ -723,9 +728,32 @@ def check_names(consumer):
         limited = "search error: LimitExceeded { resource: ModelStates, limit: 1 }\n"
         require((message or "").startswith(limited), f"imports: {name}", "the limit changed")
 
+    # A glob import provides the value that an expression names. With a capacity of zero, the
+    # first message already violates the property.
+    settings = (
+        "pub const TOKIMORI_LIMITS: tokimori::Limits = tokimori::Limits {\n"
+        "    model_states: Some(0),\n    automaton_states: None,\n    product_states: None,\n"
+        "    product_edges: None,\n};\npub const LIMITS: tokimori::Limits = TOKIMORI_LIMITS;\n"
+    )
+    for name in ("TOKIMORI_LIMITS", "LIMITS"):
+        files = {
+            "main.rs": main + "mod settings;\n", "settings.rs": settings,
+            "outbox_spec.rs": changed(
+                outbox, ("capacity: 1", f"capacity: {name}.model_states.unwrap() as u8"),
+                ("use crate::outbox::", "use crate::settings::*;\nuse crate::outbox::"),
+            ),
+        }
+        result = consumer.run(files, "outbox_stays_within_capacity", expected=101)
+        message = outcomes(result.stdout, name).get("outbox_spec::outbox_stays_within_capacity")
+        require(
+            (message or "").startswith(VIOLATED), name,
+            f"the generated file hides the import\n{result.stderr}",
+        )
+
     # Any valid test name works, whatever else the file calls by it.
     renamed = ("None", "Some", "Ok", "format", "drop", "test", "model", "fairness", "evidence",
-               "options", "mapped", "core", "std", "tokimori", "tokimori_generated")
+               "options", "mapped", "LIMITS", "core", "std", "tokimori",
+               "tokimori_generated")
     for first, second in zip(renamed, renamed[1:] + renamed[:1]):
         text = changed(
             worker, ("fn worker_finishes", f"fn {first}"),

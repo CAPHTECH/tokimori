@@ -18,7 +18,7 @@ Keep a declaration without an exact Rust meaning as `Meaning::Unsupported` and r
 
 ## Generate the tests
 
-With the optional `generate` feature, `tokimori::generate::generate` writes one Rust test file from the validated mapping. Use it if the properties are `Always`, `Never`, `Eventually`, `InfinitelyOften`, `Response` or `Reachable`. State the expected trigger of each response from the specification. Have the mapping reviewed before you generate, and read the diff. Call `status` before replacing a file, and never overwrite one that is handwritten or edited. Break the implementation once and confirm that the intended test fails. [Generated tests](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/generate.md)
+With Tokimori 0.7.0 or later and its optional `generate` feature, `tokimori::generate::generate` returns the text of one Rust test file from the validated mapping. It reads and writes no files. Write the returned text to a file yourself, for example with a small command like the [example](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/examples/generate.rs). Use the generator if the properties are `Always`, `Never`, `Eventually`, `InfinitelyOften`, `Response` or `Reachable`. State the expected trigger of each response from the specification. Have the mapping reviewed before you generate, and read the diff. Before you write, pass the current contents of the file to `status`, and write only if `may_write()` returns true. It is false for a handwritten or edited file. Break the implementation once and confirm that the intended test fails. [Generated tests](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/generate.md)
 
 ## Report three separate results
 

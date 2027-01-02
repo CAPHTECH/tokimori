@@ -97,10 +97,10 @@ fn limits_and_terminal_policies_are_written_out() {
     let generated = text(&(inventory, mapping, config));
     assert!(generated.contains(
         "
-    model_states: ::core::option::Option::Some(1),
-    automaton_states: ::core::option::Option::Some(2),
-    product_states: ::core::option::Option::Some(3),
-    product_edges: ::core::option::Option::Some(4),
+        model_states: Some(1),
+        automaton_states: Some(2),
+        product_states: Some(3),
+        product_edges: Some(4),
 "
     ));
     let (finishes, lost) = generated.split_once("fn worker_is_never_lost").unwrap();
@@ -183,6 +183,8 @@ fn imports_are_single_use_items() {
         "use a::B;\n",
         "use a::\nB;",
         "use a::\u{202e}B;",
+        "use a::tokimori_generated;",
+        "use self::tokimori_generated::*;",
     ] {
         assert_eq!(
             rejected(|_, _, c| c.imports = vec![import]),
@@ -193,7 +195,12 @@ fn imports_are_single_use_items() {
     let (inventory, mapping, mut config) = outbox();
     config.imports = vec!["use z::*;", "use a::{B, c::D as _};"];
     assert!(text(&(inventory, mapping, config))
-        .contains("\n\nuse z::*;\nuse a::{B, c::D as _};\n\n/// The limits"));
+        .contains("\n\nuse z::*;\nuse a::{B, c::D as _};\n\n// Declaration: "));
+
+    // Without imports there is one blank line.
+    let (inventory, mapping, mut config) = outbox();
+    config.imports.clear();
+    assert!(text(&(inventory, mapping, config)).contains("rustfmt_skip)]\n\n// Declaration: "));
 }
 
 /// Rule G3.
@@ -218,6 +225,9 @@ fn expressions_cannot_leave_their_place() {
         "r\"a\"",
         "r#\"a\"#",
         "\"http://a\"",
+        "tokimori_generated::LIMITS",
+        "self::tokimori_generated::LIMITS.model_states",
+        "format!(\"{tokimori_generated}\")",
     ] {
         assert_eq!(
             rejected(|_, m, _| m.model = expression),
@@ -261,15 +271,15 @@ fn expressions_cannot_leave_their_place() {
         let generated = text(&(inventory, mapping, config));
         assert!(
             generated.contains(&format!(
-                "            // Trigger\n            {expression},\n"
+                "        // Trigger\n        tokimori_generated::mapped(|| {expression}),\n"
             )),
             "{expression:?}"
         );
     }
 }
 
-/// A mapped expression sees no local name, cannot end the test and is not part of another
-/// expression that could regroup it. The script compiles such expressions.
+/// A mapped expression sees no local name and no generated item, and a `return` in it can only give
+/// its own value. The script compiles such expressions.
 #[test]
 fn mapped_expressions_are_isolated() {
     let (inventory, mut mapping, config) = outbox();
@@ -279,29 +289,53 @@ fn mapped_expressions_are_isolated() {
     }
     (mapping.actions[0].rust, mapping.actions[1].rust) = ("MAPPED(0)", "MAPPED(1)");
     let generated = text(&(inventory, mapping, config));
-    let (_, tests) = generated.split_once(TEST).unwrap();
-    let (tests, _) = tests.split_once("\nmod tokimori_generated {").unwrap();
+    let (head, tests) = generated.split_once(TEST).unwrap();
+    let (tests, module) = tests.split_once("\nmod tokimori_generated {").unwrap();
     let mut count = 0;
     for test in tests.split(TEST) {
         let (_, body) = test.split_once("() {\n").unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         // The first statement binds them all at once. Nothing is bound before or within it.
-        let (first, rest) = body
-            .split_once("\n        )\n    });\n")
-            .expect("one first statement");
+        let (first, rest) = body.split_once("\n    );\n").expect("one first statement");
         let bound = first.strip_prefix("    let (model, ").expect(first);
-        let (_, values) = bound
-            .split_once(") = tokimori_generated::mapped(|| {\n        (\n")
-            .expect(first);
+        let (_, values) = bound.split_once(") = (\n").expect(first);
         assert!(!values.contains("let "), "{first}");
-        assert!(
-            values.contains("\n            MAPPED { model },\n"),
-            "{first}"
-        );
         assert!(!rest.contains("MAPPED"), "{rest}");
+        // Each one is alone in its closure.
+        for line in values.lines().filter(|line| line.contains("MAPPED")) {
+            let (_, value) = line
+                .split_once("tokimori_generated::mapped(|| ")
+                .expect(line);
+            let expression = value.trim_end_matches(',').trim_end_matches(')');
+            assert!(
+                [
+                    "MAPPED { model }",
+                    "MAPPED(trigger, property",
+                    "MAPPED(0",
+                    "MAPPED(1"
+                ]
+                .contains(&expression),
+                "{line}"
+            );
+        }
         count += 1;
     }
     assert_eq!(count, 7);
+
+    // Next to the imports there are only the tests and the module. G3 and G5 keep their names out of
+    // the expressions, so a glob import provides every other name.
+    let items = |text: &str| -> Vec<String> {
+        let code = |line: &&str| !line.starts_with([' ', '/', '#', '}']) && !line.is_empty();
+        text.lines().filter(code).map(str::to_string).collect()
+    };
+    assert_eq!(
+        items(head),
+        ["use crate::outbox::{Action, Outbox, Phase, Seen};"]
+    );
+    for item in items(tests) {
+        assert!(item.starts_with("fn ") && item.ends_with("() {"), "{item}");
+    }
+    assert_eq!(items(module), [""; 0]);
 }
 
 /// Each assumption has its own comment, with the action it constrains.
@@ -370,8 +404,6 @@ fn test_names_are_unique_plain_identifiers() {
         "_",
         "配達",
         "a() {}\nfn b",
-        // The file defines this constant.
-        "TOKIMORI_LIMITS",
     ] {
         assert_eq!(
             rejected(|_, m, _| m.tests[1].test = test),
@@ -389,12 +421,50 @@ fn test_names_are_unique_plain_identifiers() {
         "A_b",
         "model",
         "None",
+        "TOKIMORI_LIMITS",
         "tokimori_generated",
     ] {
         let (inventory, mut mapping, config) = outbox();
         mapping.tests[1].test = test;
         let generated = text(&(inventory, mapping, config));
         assert!(generated.contains(&format!("{TEST}fn {test}() {{\n")));
+    }
+
+    // A test hides an item of the same name from a glob import. This holds for each position and
+    // for a name captured by a format string.
+    for expression in [
+        "messages_are_never_duplicated",
+        "a::messages_are_never_duplicated(1)",
+        "r#messages_are_never_duplicated",
+        "format!(\"{messages_are_never_duplicated}\")",
+    ] {
+        let hidden = [InvalidTestName {
+            declaration: "P-ONCE",
+            test: "messages_are_never_duplicated",
+        }];
+        assert_eq!(rejected(|_, m, _| m.model = expression), hidden);
+        for index in 0..8 {
+            assert_eq!(
+                rejected(|_, m, _| m.predicates[index].atom = expression),
+                hidden
+            );
+        }
+        for index in 0..2 {
+            assert_eq!(
+                rejected(|_, m, _| m.actions[index].rust = expression),
+                hidden
+            );
+        }
+    }
+    for expression in [
+        "messages_are_never_duplicated2",
+        "xmessages_are_never_duplicated",
+        "messages_are_never",
+        "配messages_are_never_duplicated",
+    ] {
+        let (inventory, mut mapping, config) = outbox();
+        mapping.model = expression;
+        text(&(inventory, mapping, config));
     }
 
     // The later declaration in the inventory is the duplicate, wherever its row is.
@@ -573,9 +643,9 @@ fn status_protects_handwritten_and_edited_files() {
         ("other inputs", Some(other), Stale),
         // The digest covers everything after its own line.
         (
-            "another format",
-            Some(with("// Format: 1\n", "// Format: 0\n")),
-            Stale,
+            "an unknown format",
+            Some(with("// Format: 1\n", "// Format: 2\n")),
+            Edited,
         ),
         (
             "an added test",
@@ -626,8 +696,7 @@ fn status_protects_handwritten_and_edited_files() {
     }
 }
 
-/// Every header byte is part of the marker, the format line or the digest line. Only the version
-/// number can differ without an edit, because an earlier release may have written it.
+/// Every header byte is part of the marker, the format line of a known version or the digest line.
 #[test]
 fn status_notices_an_edit_to_any_header_byte() {
     let header = OUTBOX.match_indices('\n').nth(2).unwrap().0;
@@ -669,6 +738,11 @@ fn status_notices_an_edit_to_any_header_byte() {
         "// Format: 1.0",
         "// Format: \u{661}",
         "// Format: 1\r",
+        "// Format: 0",
+        "// Format: 2",
+        "// Format: 10",
+        "// Format: 999",
+        "// Format: 123456789012345678901234567890",
         "// Format: 1\nfn by_hand() {}",
     ] {
         assert_eq!(
@@ -676,10 +750,6 @@ fn status_notices_an_edit_to_any_header_byte() {
             Status::Edited,
             "{line:?}"
         );
-    }
-    for version in ["0", "2", "10", "123456789012345678901234567890"] {
-        let other = with(&format!("// Format: {version}"));
-        assert_eq!(status(Some(&other), OUTBOX), Status::Stale, "{version}");
     }
 }
 

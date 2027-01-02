@@ -98,12 +98,12 @@ To keep a counterexample as a regression test, write the states and steps into a
 | G2 | Each import is `use `, then a nonblank text that satisfies G3, then `;`. | `InvalidImport` |
 | G3 | The model, each atom and each action is one expression on one line, as defined below. | `InvalidExpression` |
 | G4 | No property is a `Formula`. | `UnsupportedFormula` |
-| G5 | Each test name is a plain identifier. No two declarations share a name. | `InvalidTestName`, `DuplicateTestName` |
+| G5 | Each test name is a plain identifier that no mapped expression contains. No two declarations share a name. | `InvalidTestName`, `DuplicateTestName` |
 | G6 | Each response property has one row in `triggers`, and there are no other rows. | `MissingTrigger`, `DuplicateTrigger`, `UnknownTrigger` |
 
-G1 covers omitted declarations, missing and ambiguous bindings, stale reviews and unsupported
-meanings. If it fails, its diagnostics are returned unchanged, and the other rules are not
-applied. Otherwise every violation of G2 to G6 is returned in this order.
+G1 covers declarations of the inventory without a binding, missing and ambiguous bindings, stale
+reviews and unsupported meanings. If it fails, its diagnostics are returned unchanged, and the other
+rules are not applied. Otherwise every violation of G2 to G6 is returned in this order.
 
 1. Imports, in their order.
 2. The model.
@@ -117,6 +117,7 @@ checks everything else. An expression
 
 - contains no hidden character, as defined [below](#text-from-the-specification),
 - contains neither `//` nor `/*`, even inside a literal,
+- does not contain `tokimori_generated`, the name of the private module in the file,
 - has matching `()`, `[]` and `{}`, and neither `,` nor `;` outside them, and
 - ends every string and character literal.
 
@@ -126,13 +127,14 @@ by an `r` or `#` directly before the `"`. A `'` starts a character literal if a 
 it, or if another `'` follows after exactly one character. Otherwise it belongs to a lifetime.
 For an expression with a comma between generic arguments, import a type alias.
 
-The first statement of each test evaluates all mapped expressions in a closure of their own and
-then binds the results. This has three effects.
+The first statement of each test evaluates each mapped expression in a closure of its own and then
+binds the results. The formula, the fairness constraints and everything else are built outside
+these closures. This has three effects.
 
 - No local variable is in scope for an expression. A name such as `model` or `trigger` refers to
   an import or does not compile.
-- A `return` leaves only the closure, whose result then has the wrong type. The file does not
-  compile, so the test cannot pass without its check. A `?` does not compile either. Let model
+- An expression determines only its own value. A `return` or `?` leaves only its closure. It gives
+  that one value or does not compile, and it cannot skip or replace the check. Let model
   construction panic if it fails.
 - No operator is next to an expression. The test borrows the model after evaluating it.
 
@@ -141,9 +143,12 @@ mapping in review.
 
 **Names (G5).** A name has only ASCII letters, digits and underscores and does not start with a
 digit. It is neither `_` nor a word that is a strict or reserved keyword in any edition through
-2024, such as `async`, `gen` or `try`. It is not `TOKIMORI_LIMITS`, the constant that holds the
-limits in the file. An invalid name is not also reported as a duplicate. The
-later declaration in inventory order is the duplicate.
+2024, such as `async`, `gen` or `try`. No mapped expression of the mapping contains the name as a
+word, even inside a literal. A word is a maximal run of letters, digits and underscores, by
+`char::is_alphanumeric`. A test function would otherwise hide an item with the same name from a
+glob import, and the expression would refer to the test. The check does not expand macros. An
+invalid name is not also reported as a duplicate. The later declaration in inventory order is the
+duplicate.
 
 `Display` writes one line. Strings use the same quoting as the generated file. A `Mapping`
 diagnostic is written by `mapping`.
@@ -172,13 +177,14 @@ every property form, fairness kind, scope and trigger classification. A file has
    names its constraint and the properties it applies to. A fact names its role and where the Rust
    model establishes it. Assumptions and facts show their text, and their requirement IDs if the
    inventory has any.
-3. The imports as configured, followed by a blank line if there are any, and the limits.
-4. One commented test for each property. The comments show a predicate at its first use in the
-   test only. They show an action for each assumption that uses it. The first statement of the
-   test binds a tuple of all mapped expressions. It contains the model, then the property, the
-   trigger and response, or the target, and then the fairness assumptions. A `Reachable` test has
-   no fairness assumptions.
-5. A private module that reports outcomes. It is the same in every file.
+3. The imports as configured, after a blank line.
+4. One commented test for each property, after a blank line. The comments show a predicate at its
+   first use in the test only. They show an action for each assumption that uses it. The first
+   statement of the test binds a tuple of all mapped values. It contains the model, then the
+   predicate, the trigger and response, or the target, and then the fairness assumptions. A
+   `Reachable` test has no fairness assumptions.
+5. A private module, after a blank line, that holds the limits and reports outcomes. Only the limits
+   differ between files.
 
 Sources, declarations, tests, and the assumptions within a test follow the inventory's order.
 The properties of an assumption do too. Requirement IDs keep the order of the test binding, or of
@@ -192,16 +198,20 @@ Imports, test names and macros elsewhere in the crate cannot change what the gen
 
 | Name | Why it is fixed |
 |---|---|
-| `test`, `Some`, `None` and every `tokimori` item outside the private module | Written with an absolute path, such as `::core::prelude::v1::test` |
+| `test` and every `tokimori` item outside the private module | Written with an absolute path, such as `::core::prelude::v1::test` |
 | `panic!`, `format!` and `drop` in the private module | Written with an absolute path. A `macro_rules!` macro of the crate would otherwise take precedence. |
 | `PartialEq`, `Debug`, `Iterator`, `FnOnce`, `Option`, `Some`, `None`, `Result`, `Err`, `String`, `Vec` and the `tokimori` items in the private module | Imported there by an absolute path. Imports of the surrounding file do not reach the module. |
-| `TOKIMORI_LIMITS` | Defined in the file. G5 rejects it as a test name. An explicit import of the same name does not compile, and a glob import loses to the definition. |
-| `tokimori_generated` | Defined in the file, with the same effect on imports. A test can have this name, because functions and modules are separate. |
+| `tokimori_generated` | Defined in the file. An explicit import of the same name does not compile, and a glob import loses to the definition. A test can have this name, because functions and modules are separate. |
+| `LIMITS`, `Evidence` and `mapped` | Defined in the private module and written with its name |
 | Local variables | Bound after the mapped expressions. An import of a constant with such a name does not compile, unless it is the only value of its type. |
 | Methods | Methods of `tokimori` and of the private module. `evidence` is a reference, so a method of an imported trait never comes first. |
 | `allow`, `cfg_attr` | Built-in attributes, which an import does not replace. |
 
 `::core`, `::std` and `::tokimori` are the crates with these names.
+
+In the other direction, a definition in the file hides an item of the same name from a glob import,
+and a mapped expression would then mean something else. The file defines only the tests and
+`tokimori_generated` next to the imports. G5 and G3 keep these names out of mapped expressions.
 
 ### Formatting
 
@@ -223,23 +233,24 @@ Mapped Rust expressions and imports are copied as they are, after G2 and G3.
 
 ### Existing files
 
-The second line is `// Format: ` and the version, which has only ASCII digits and no leading zero
-unless it is `0`. The third line is `// Digest: fnv1a64:` and the digest. The digest is the 64-bit
-FNV-1a hash of all UTF-8 bytes after the digest line, as 16 lowercase hexadecimal digits. `status` applies the first matching row.
+The second line is `// Format: ` and the version in decimal. The only known version is 1. The third
+line is `// Digest: fnv1a64:` and the digest. The digest is the 64-bit FNV-1a hash of all UTF-8
+bytes after the digest line, as 16 lowercase hexadecimal digits. `status` applies the first matching
+row.
 
 | Status | Condition | Can be replaced |
 |---|---|---|
 | `Missing` | There is no file. | Yes |
 | `Current` | The bytes are identical. | Yes |
 | `Handwritten` | The first line, up to LF, is not exactly the marker. | No |
-| `Edited` | The second line is not exactly a format line, or the third line is not the digest line for the rest of the file. | No |
+| `Edited` | The second line is not exactly the format line of a known version, or the third line is not the digest line for the rest of the file. | No |
 | `Stale` | Otherwise. The file is earlier, unedited output. | Yes |
 
-Together, the three header lines and the digest cover every byte. Only another version number in the
-second line goes unnoticed, because an earlier release may have written it. This finds accidental
-edits, such as a test added to a generated file. Move such a test to another file, delete the
-generated one and generate it again. A file with CRLF line endings is
-`Handwritten`, because its first line differs.
+Together, the three header lines and the digest cover every byte. This finds accidental edits, such
+as a test added to a generated file. Move such a test to another file, delete the generated one and
+generate it again. An unknown version is `Edited` too, so an older release does not replace the
+output of a newer one. A file with CRLF line endings is `Handwritten`, because its first line
+differs. An edit that also updates the digest goes unnoticed.
 
 ## Review the mapping before generation
 
@@ -302,8 +313,9 @@ The script also tests the text around the checks.
 
 - A file whose specification texts try to leave their place compiles and passes.
 - The generated modules compile without a prelude.
-- Local names and `return` in mapped expressions are compile errors. An operator in the model
-  expression applies before the borrow.
+- Local names in mapped expressions are compile errors. So is a `return` that tries to skip or
+  replace the check. An operator in the model expression applies before the borrow.
+- A glob import provides the value that a mapped expression names.
 - Imports, macros, trait methods and test names that reuse the names above change nothing.
 - A model that is not deterministic gets the title `returned execution`.
 
