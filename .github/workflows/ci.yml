@@ -33,6 +33,7 @@ jobs:
           cargo +stable run --example diagnostics --locked
           cargo +stable run --example fair_response --locked
           cargo +stable run --example shortest --locked
+          cargo +stable run --example mapping --locked
           cargo +stable run --example delivery --features xiryu --locked
       - name: Build documentation
         env:

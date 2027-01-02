@@ -6,7 +6,7 @@ Run the commands from the repository root. The harness uses the Python standard 
 
 ## BoDD workflow
 
-Phase A fixes the [checker contract and formula builders](../src/lib.rs), the [xiryu adapter contract](../src/xiryu.rs), and their conformance tests in a single-package Cargo workspace. The [BoDD manifest](../bodd.toml) records the fixed specification, contracts, tests, and Cargo configuration. Phase B implements these contracts in the replaceable paths [`src/engine/`](../src/engine/) and [`src/xiryu/`](../src/xiryu/).
+Phase A fixes the [checker contract and formula builders](../src/lib.rs), the [mapping contract](../src/mapping.rs), the [xiryu adapter contract](../src/xiryu.rs), and their conformance tests in a single-package Cargo workspace. The [BoDD manifest](../bodd.toml) records the fixed specification, contracts, tests, and Cargo configuration. Phase B implements these contracts in the replaceable paths [`src/engine/`](../src/engine/), [`src/mapping/`](../src/mapping/) and [`src/xiryu/`](../src/xiryu/).
 
 1. **Phase A — Define the boundary and conformance tests.** Mark open questions as `[Q1]`, `[Q2]`, and so on. Define types, errors, traits, and any side-effect boundaries. Specify where to observe state, effects, and action order. Ground expected results in requirements or invariants and keep the conformance tests independent of the implementation. Provide a test runner and leave implementation stubs empty. Resolve all open questions and complete the conformance tests before recording the fixed paths, implementation paths, and baseline commit.
 2. **Phase B — Implement against the fixed boundary.** Use a separate working context and change only the implementation paths. Check the diff against the baseline and inspect untracked files to verify scope. Run the Phase A test runner and verify that the target suite contains at least one test and that every target test ran and passed. Also verify that `python3 tools/harness.py rust` passes.
@@ -21,6 +21,8 @@ For the checker, conformance tests read the initial state labels according to th
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [README examples](../README.md) as doctests. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
 Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test response_fair` for the [fair response and terminal semantics tests](../tests/response_fair.rs). Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
+
+Run `cargo test --test mapping` for the [mapping validation tests](../tests/mapping.rs), with one test for each [documented rule](mapping.md#rules).
 
 Run `cargo test --test minimization` for the [shortest product counterexample and lasso compaction tests](../tests/minimization.rs) and `cargo test --test reuse` for the [successor cache tests](../tests/reuse.rs).
 
@@ -41,6 +43,7 @@ cargo test --workspace --no-run
 | Check only the delivery example and see its declaration-level evidence | `python3 tools/harness.py example` |
 | Print the exported delivery retry witness | `cargo run --example delivery --features xiryu` |
 | Compare counterexamples, compact a fair witness, and reuse a successor cache | `cargo run --example shortest` |
+| Validate a handwritten specification mapping and replay its evidence | `cargo run --example mapping` |
 | Cross-check total three-state graphs and terminal controls | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
