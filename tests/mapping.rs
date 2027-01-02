@@ -555,6 +555,39 @@ fn m7_formulas_match_as_recorded() {
 }
 
 #[test]
+fn m7_a_blank_entry_does_not_hide_another_difference() {
+    let blank = (Invalid, Subject::Field("predicates"), LOST_ID, None::<&str>);
+    let mismatch = (Mismatched, Subject::Property, LOST_ID, LOST_TEST);
+    for (recorded, reviewed, expected) in [
+        (vec!["finished", ""], vec!["finished", "lost"], vec![blank]),
+        (
+            vec!["finished", ""],
+            vec!["other", "lost"],
+            vec![blank, mismatch],
+        ),
+        (
+            vec!["finished", ""],
+            vec!["finished", "lost", "other"],
+            vec![blank, mismatch],
+        ),
+    ] {
+        let found = edited(|i, m| {
+            i.declarations[LOST].meaning = property(Property::Formula {
+                text: "finished U lost",
+                predicates: recorded,
+            });
+            m.tests[1].property = Property::Formula {
+                text: "finished U lost",
+                predicates: reviewed,
+            };
+            // Unused rows are outside this test.
+            m.predicates.truncate(1);
+        });
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
 fn m8_tests_name_the_recorded_requirements() {
     let recorded = Subject::Field("requirement_ids");
     for ids in [
@@ -808,6 +841,7 @@ fn diagnostics_have_a_one_line_text_form() {
             row("mapping.actions", 1, "taken"),
             "invalid `mapping.actions[1].taken`",
         ),
+        (Invalid, Subject::Field("a\nb"), r"invalid field `a\nb`"),
         (
             Unknown,
             Subject::Predicate("two\nlines \u{1b}é"),

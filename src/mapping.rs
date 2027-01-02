@@ -106,7 +106,8 @@ pub struct Declaration<'a> {
     /// The identity of this declaration, unique within the inventory.
     pub id: &'a str,
     /// The logical requirement IDs recorded in the source. Leave this empty if the source has none.
-    /// Otherwise the binding must name the same IDs.
+    /// Otherwise the test binding of a property must name the same IDs. Facts and assumptions have
+    /// no requirement IDs in the mapping.
     pub requirement_ids: Vec<&'a str>,
     /// Where the declaration begins.
     pub location: Location<'a>,
