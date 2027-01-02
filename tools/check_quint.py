@@ -1,4 +1,4 @@
-"""Compare the states and verdicts of the Quint example with Quint's own tools.
+"""Compare the states, transitions and verdicts of the Quint example with Quint's own tools.
 
 Pass the quint executable with --quint or the QUINT environment variable. `quint verify` needs
 Java on PATH and downloads Apalache into QUINT_HOME on first use. The Apalache archive also
@@ -86,9 +86,10 @@ def rust_results(directory):
             "example", "a violation has no replayed witness")
     states = re.findall(r"^state: (\w+) (\d+)$", output, re.M)
     require(len(states) == len(set(states)) == STATES, "example", f"expected {STATES} states: {states}")
-    transitions = re.findall(r"^transitions: (\d+) without Idle$", output, re.M)
-    require(len(transitions) == 1, "example", "no transition count")
-    return verdicts, states, int(transitions[0])
+    transitions = re.findall(r"^transition: (\w+ \d+) (\w+) (\w+ \d+)$", output, re.M)
+    transitions = [(tuple(source.split()), action.lower(), tuple(target.split()))
+                   for source, action, target in transitions]
+    return verdicts, states, transitions
 
 
 def verify(directory, quint, name, backend):
@@ -109,21 +110,56 @@ def verify(directory, quint, name, backend):
     return verdict
 
 
-def compare_states(directory, quint, states, transitions):
-    """Compare the reachable states. TLC stays within the Rust states and finds as many."""
-    members = ", ".join(f'("{phase}", {logged})' for phase, logged in states)
+def graph_module(states, transitions):
+    """Assert in Quint that each action has exactly the transitions of the Rust model."""
+    def members(rows):
+        return "Set(" + ", ".join(f"({', '.join(row)})" for row in rows) + ")"
+
+    def row(*parts):
+        return [value for phase, logged in parts for value in (f'"{phase}"', logged)]
+
+    definitions = {"states": f"always((phase, logged).in({members(row(state) for state in states)}))"}
+    for action in sorted({action for _, action, _ in transitions}):
+        edges = [(source, target) for source, name, target in transitions if name == action]
+        definitions[f"{action}Steps"] = (
+            f"always(({action} implies (phase, logged, next(phase), next(logged))"
+            f".in({members(row(*edge) for edge in edges)})).orKeep((phase, logged)))"
+        )
+        definitions[f"{action}Enabled"] = (
+            f"always(enabled({action}) iff (phase, logged)"
+            f".in({members(row(source) for source, _ in edges)}))"
+        )
+    lines = [f"  temporal {name} = {body}" for name, body in definitions.items()]
+    text = "\n".join(["module graph {", '  import delivery.* from "./delivery"', *lines, "}", ""])
+    return text, list(definitions)
+
+
+def compare_graph(directory, quint, states, transitions):
+    """Compare the reachable states and the transitions of each action."""
+    # An enabled action then has one possible target, and its steps and sources determine it.
+    sources = [(source, action) for source, action, _ in transitions]
+    require(len(sources) == len(set(sources)), "graph", "an action has two targets in one state")
+    require(all(source != target for source, _, target in transitions), "graph",
+            "a transition changes nothing, and the assertions ignore such steps")
+    text, names = graph_module(states, transitions)
+    # Quint resolves an import relative to the importing file.
+    shutil.copyfile(SPEC, directory / "delivery.qnt")
+    (directory / "graph.qnt").write_text(text)
     code, output = run_command(directory, [
-        quint, "verify", str(SPEC), "--main", "delivery", "--backend", "tlc",
-        "--invariant", f"(phase, logged).in(Set({members}))",
+        quint, "verify", "graph.qnt", "--main", "graph", "--backend", "tlc", "--no-invariant",
+        "--temporal", ",".join(names),
     ])
-    require(outcome("states", code, output) == "holds", "states", "TLC reaches a state that Rust does not")
+    violated = re.findall(r"(\w+) is violated", output)
+    require(outcome("graph", code, output) == "holds", "graph",
+            f"TLC and Tokimori have different states or transitions: {violated}")
     explored = re.search(
         r"(\d+) states generated, (\d+) distinct states found, 0 states left on queue", output
     )
-    # TLC generates the initial state and the target of each transition.
-    require(explored and explored.groups() == (str(1 + transitions), str(len(states))), "states",
-            f"expected {len(states)} states and {transitions} transitions\n{output[-2000:]}")
-    print(f"exhaustive: the same {len(states)} states and {transitions} transitions in TLC and Tokimori")
+    # TLC generates the initial state and the target of each transition, so there are no others.
+    require(explored and explored.groups() == (str(1 + len(transitions)), str(len(states))), "graph",
+            f"expected {len(states)} states and {len(transitions)} transitions\n{output[-2000:]}")
+    print(f"exhaustive: the same {len(states)} states and {len(transitions)} transitions, by source, "
+          "action and target, in TLC and Tokimori")
 
 
 def simulate(directory, quint):
@@ -149,7 +185,7 @@ def check(directory, quint):
     require(code == 0, "typecheck", output[-2000:])
 
     rust, states, transitions = rust_results(directory)
-    compare_states(directory, quint, states, transitions)
+    compare_graph(directory, quint, states, transitions)
     for name, (_, expected) in CASES.items():
         require(rust[name] == expected, name, f"expected {expected}, Tokimori got {rust[name]}")
         actual = verify(directory, quint, name, "tlc")

@@ -1,7 +1,7 @@
 //! Reads `examples/quint/delivery.qnt`, validates its mapping and checks the mapped properties.
 //!
 //! Run it with `cargo run --example quint --features quint`. No Quint installation is needed.
-//! `tools/check_quint.py` compares the printed states and verdicts with Quint's model checkers.
+//! `tools/check_quint.py` compares the printed states, transitions and verdicts with Quint's model checkers.
 
 use tokimori::mapping::{validate, Meaning, Property};
 use tokimori::quint::read_inventory;
@@ -54,17 +54,17 @@ fn main() {
         SOURCE.file
     );
 
-    let states = review::reachable();
-    let mut transitions = 0;
-    for state in &states {
+    for state in review::reachable() {
         println!("state: {:?} {}", state.phase, state.logged);
-        let successors = DeliveryModel.successors(state);
-        transitions += successors
-            .iter()
-            .filter(|(action, _)| *action != Action::Idle)
-            .count();
+        for (action, next) in DeliveryModel.successors(&state) {
+            if action != Action::Idle {
+                println!(
+                    "transition: {:?} {} {action:?} {:?} {}",
+                    state.phase, state.logged, next.phase, next.logged
+                );
+            }
+        }
     }
-    println!("transitions: {transitions} without Idle");
 
     for declaration in &inventory.declarations {
         let Meaning::Property { property, .. } = &declaration.meaning else {

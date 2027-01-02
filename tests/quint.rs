@@ -555,8 +555,8 @@ fn a_premise_that_is_no_exact_fairness_assumption_is_unsupported() {
 
 #[test]
 fn a_property_that_depends_on_enabledness_is_unsupported() {
-    // Quint accepts `enabled` in each of these definitions. It rejects `next`, `mustChange` and
-    // the temporal operators there.
+    // Quint accepts `enabled` in each of these definitions. It rejects `next`, `mustChange`,
+    // `fail` and the temporal operators there.
     for (definitions, name) in [
         (
             "def en = enabled(a) val p: bool = en temporal t = always(p)",
@@ -613,6 +613,70 @@ fn a_property_that_depends_on_enabledness_is_unsupported() {
     let text =
         format!("{PRELUDE}  def en = enabled(a)\n  temporal t = fa implies eventually(p)\n}}\n");
     let inventory = read(&text, &["t"], &["fb"]).unwrap();
+    assert!(matches!(meaning(&inventory, "t"), Meaning::Property { .. }));
+}
+
+#[test]
+fn enabledness_is_found_behind_every_kind_of_definition() {
+    let module = |definitions: &str| {
+        format!(
+            "module m {{ var x: int action init = x' = 0 action a = all {{ x == 0, x' = 1 }} action step = any {{ a }}
+  {definitions} }}"
+        )
+    };
+    // Quint 0.35.1 typechecks each of these sources.
+    for (definitions, properties) in [
+        (
+            "action en = enabled(a) val p = en temporal t = always(p)",
+            &["t"][..],
+        ),
+        (
+            "action en = all { enabled(a), x > 0 } val p = en temporal t = eventually(p)",
+            &["t"],
+        ),
+        (
+            "action en(i) = i > 0 and enabled(a) def d = en(1) val p = d temporal t = always(p)",
+            &["t"],
+        ),
+        ("action en = enabled(a) invariant p = en", &["p"]),
+        ("action en = enabled(a) observation p = en", &["p"]),
+        ("action en = enabled(a) val p: bool = en", &["p"]),
+        // `en` is a property here and not a premise, because a `val` uses it.
+        (
+            "temporal en = enabled(a) val p = en temporal t = always(p)",
+            &["t", "en"],
+        ),
+    ] {
+        let text = module(definitions);
+        let inventory = read(&text, properties, &[]).unwrap();
+        for name in properties {
+            is_unsupported(&inventory, name, STEPS);
+        }
+    }
+
+    // A `run` can only be excluded, and an excluded definition cannot be used.
+    for text in [
+        module("run en = enabled(a) val p = en temporal t = always(p)"),
+        module("temporal en = enabled(a) val p = en temporal t = always(p)"),
+    ] {
+        assert_eq!(
+            read(&text, &["t"], &["en"]),
+            Err(QuintError::ConflictingSelection {
+                name: "en".to_owned(),
+                line: 2
+            })
+        );
+    }
+
+    // An action without `enabled` has no effect. Neither has a fair action with `enabled` in its
+    // guard, because the property only observes its predicate.
+    let text = module("action g = x > 0 val p = g temporal t = always(p)");
+    let inventory = read(&text, &["t"], &[]).unwrap();
+    assert!(matches!(meaning(&inventory, "t"), Meaning::Property { .. }));
+    let text = "module m { var x: int action init = x' = 0 action a = all { x == 0, x' = 1 }
+  action b = all { enabled(a), x' = 2 } action step = any { a, b }
+  val p = x > 0 temporal f = weakFair(b, x) temporal t = f implies eventually(p) }";
+    let inventory = read(text, &["t"], &[]).unwrap();
     assert!(matches!(meaning(&inventory, "t"), Meaning::Property { .. }));
 }
 

@@ -155,10 +155,12 @@ The first reason that applies is reported. An empty parameter list, as in `p()`,
 | `assume` | `assumptions about constants are not supported` |
 | `import`, `export` | `imports, exports and instances are not supported` |
 
-A property depends on each `val`, `pure val`, `def`, `pure def`, `invariant` and `observation` whose
-name occurs in its body, directly or through others. This matters for `enabled`, which Quint also
-accepts in those definitions. The comparison uses tokens, so a record field named `enabled` or
-`next` has the same effect.
+A property depends on every definition of the module whose name occurs in its body, directly or
+through others, whatever its qualifier. This matters for `enabled`. Quint also accepts it in a
+`val`, a `def` or an `action`, for example `action en = enabled(a)` followed by `val p = en`. The only
+names that are not followed are those of `temporal` definitions in the body of a `temporal`
+definition. They are premises with their own row in this table, or the formula is outside the
+grammar. The comparison uses tokens, so a record field named `enabled` or `next` has the same effect.
 
 Replace a `const` by a `pure val` to fix a parameter. One inventory covers one choice of values.
 
@@ -261,9 +263,15 @@ the implication holds.
 ## Comparison with Quint
 
 The [example](../examples/quint.rs) has an order that is completed or retried. `complete` ends the
-delivery. `retry` and `resume` can alternate forever. Strong fairness for `complete` guarantees
-the delivery. Weak fairness admits endless retries, because `complete` is disabled during each
-retry. The example replays each violating execution on the model and on the `Delivery`
+delivery. `retry` and `resume` can alternate forever. Strong fairness for `complete` together with
+weak fairness for `resume` guarantees the delivery. Neither part can be weakened.
+
+- With weak fairness for both, the retries can go on forever, because `complete` is disabled during
+  each retry (`deliveredWhenWeak`).
+- Without fairness for `resume`, the order can stay at `Retrying` forever, where `complete` is
+  disabled (`deliveredWithoutResume`).
+
+The example replays each violating execution on the model and on the `Delivery`
 implementation. It then reads the states and steps without the checker, and confirms that the
 execution violates the property and satisfies the assumptions.
 
@@ -272,9 +280,14 @@ python3 tools/check_quint.py --quint path/to/quint
 ```
 
 The script runs the Rust example and Quint on the same source, and compares the results case by
-case. It also compares the reachable states. TLC must stay within the states that Rust reaches,
-and must find the same number of states and transitions. The script fails on a mismatch, a missing
-case, another Quint version or output without a verdict.
+case. It fails on a mismatch, a missing case, another Quint version or output without a verdict.
+
+It also compares the two state graphs. The example prints the states and transitions of the Rust
+model without `Idle`. The script writes them as assertions in a Quint module that imports the
+source, and checks them with TLC. Every state is one of the printed states. Each action is enabled
+in exactly the printed source states, and each of its steps leads to the printed target. TLC also
+finds the printed number of states and transitions, so the source has no others.
+
 `quint verify` needs Java and downloads Apalache 0.62.4, which contains TLC, on first use. Set
 `QUINT_HOME` to choose the download directory. The default is `~/.quint`.
 
@@ -283,7 +296,7 @@ archive, and Java 21.
 
 | Case | TLC (exit code) | Tokimori |
 |---|---|---|
-| Reachable states | 5 states, 5 transitions (0) | The same 5 states, 5 transitions without `Idle` |
+| State graph | `[ok]` (0), 5 states, 5 transitions | The same states and transitions, without `Idle` |
 | `loggedInRange` | `[ok]` (0) | `Holds` |
 | `neverRetried` | `[violation]` (1) | `Violated`, after a `Retry` |
 | `retrying` | `[observed]` (0) | Reachable |
