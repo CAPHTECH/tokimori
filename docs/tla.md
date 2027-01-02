@@ -193,7 +193,7 @@ PROPERTY Name ...           or PROPERTIES
 - A value is an unsigned integer, a name, a string or a set of values such as `{w1, w2}`. Every
   declared constant is assigned once, and nothing else is assigned. TLC would let an assignment
   replace a definition.
-- A statement word cannot be a name or a value.
+- A statement word, or a word that is forbidden in a body, cannot be a name or a value.
 - An operator is selected once. It cannot be the specification, `Init`, `Next`, `vars` or a named
   disjunct of `Next`.
 - The substitution `<-` and the statements `INIT`, `NEXT`, `CONSTRAINT`, `CONSTRAINTS`,

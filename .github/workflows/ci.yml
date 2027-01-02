@@ -36,6 +36,7 @@ jobs:
           cargo +stable run --example mapping --locked
           cargo +stable run --example delivery --features xiryu --locked
           cargo +stable run --example xiryu_fairness --features xiryu --locked
+          cargo +stable run --example tla --features tla --locked
       - name: Build documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -103,3 +104,23 @@ jobs:
         run: python3 tools/check_state_machine.py
       - name: Compare fairness-aware extraction with xiryu
         run: python3 tools/check_xiryu_fairness.py
+
+  specification-tools:
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compare the TLA+ example with TLC
+        run: |
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            --output "$RUNNER_TEMP/tla2tools.jar"
+          printf '%s  %s\n' \
+            936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
+            "$RUNNER_TEMP/tla2tools.jar" | sha256sum --check
+          python3 tools/check_tla.py --jar "$RUNNER_TEMP/tla2tools.jar"
