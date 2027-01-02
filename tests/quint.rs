@@ -497,6 +497,8 @@ fn other_temporal_formulas_are_unsupported_with_a_reason() {
         ("fa implies fb implies eventually(p)", FORM),
         ("fa and fa implies eventually(p)", FORM),
         ("always(d)", PREDICATE),
+        ("always(d implies eventually(p))", PREDICATE),
+        ("always(p implies eventually(d))", PREDICATE),
         ("fa implies eventually(c)", PREDICATE),
     ] {
         with_property(body, |inventory| is_unsupported(inventory, "t", reason));

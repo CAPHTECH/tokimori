@@ -42,7 +42,7 @@ fn i1_inventory_values_are_nonblank() {
         [(Invalid, row("inventory.sources", 0, "revision"), None, None)]
     );
     type Edit = fn(&mut Declaration<'static>);
-    let cases: [(usize, &str, Edit); 7] = [
+    let cases: [(usize, &str, Edit); 9] = [
         (LOST, "text", |d| d.text = "\t"),
         (LOST, "line", |d| d.location.line = 0),
         (START, "role", |d| d.meaning = Meaning::Fact { role: "" }),
@@ -65,6 +65,18 @@ fn i1_inventory_values_are_nonblank() {
             d.meaning = Meaning::Assumption {
                 assumption: Assumption::Strong("take"),
                 applies_to: vec!["R-DONE", ""],
+            }
+        }),
+        (TAKE, "action", |d| {
+            d.meaning = Meaning::Assumption {
+                assumption: Assumption::Strong(" "),
+                applies_to: vec!["R-DONE"],
+            }
+        }),
+        (TAKE, "predicate", |d| {
+            d.meaning = Meaning::Assumption {
+                assumption: Assumption::Justice(""),
+                applies_to: vec!["R-DONE"],
             }
         }),
     ];
@@ -600,6 +612,30 @@ fn m8_tests_name_the_recorded_requirements() {
             [(Mismatched, recorded, LOST_ID, LOST_TEST)]
         );
     }
+    // A blank ID matches any entry of the other list, and the number of entries still counts.
+    let blank = (Invalid, recorded, LOST_ID, LOST_TEST);
+    for (ids, expected) in [
+        (vec!["REQ-SAFETY", ""], vec![blank]),
+        (
+            vec!["REQ-SAFETY", "REQ-PROGRESS", ""],
+            vec![blank, (Mismatched, recorded, LOST_ID, LOST_TEST)],
+        ),
+        (
+            vec![""],
+            vec![blank, (Mismatched, recorded, LOST_ID, LOST_TEST)],
+        ),
+    ] {
+        assert_eq!(edited(|_, m| m.tests[1].requirement_ids = ids), expected);
+    }
+    let declared = (Invalid, recorded, LOST_ID, None);
+    assert_eq!(
+        edited(|i, _| i.declarations[LOST].requirement_ids = vec!["REQ-SAFETY", ""]),
+        [declared]
+    );
+    assert_eq!(
+        edited(|i, _| i.declarations[LOST].requirement_ids = vec![""]),
+        [declared, (Mismatched, recorded, LOST_ID, LOST_TEST)]
+    );
     // The source records none for R-DONE, so the reviewer supplies them.
     assert_eq!(
         edited(|_, m| m.tests[0].requirement_ids = vec!["REQ-REVIEWED"]),
@@ -740,7 +776,7 @@ fn m11_m12_each_predicate_and_action_in_use_has_one_row() {
 
 #[test]
 fn m13_distinct_actions_keep_distinct_rust_actions() {
-    assert_eq!(
+    let with = |rust: &'static str| {
         edited(|i, m| {
             let mut declaration = i.declarations[TAKE].clone();
             declaration.id = "R-HOLD";
@@ -760,12 +796,22 @@ fn m13_distinct_actions_keep_distinct_rust_actions() {
             });
             i.declarations.push(declaration);
             m.tests[0].assumptions.push("R-HOLD");
+            m.actions[0].rust = rust;
             m.actions.push(ActionMapping {
                 action: "hold",
                 ..m.actions[0]
             });
-        }),
+        })
+    };
+    let take = standalone().1.actions[0].rust;
+    assert_eq!(
+        with(take),
         [(Ambiguous, Subject::Action("hold"), Some("R-HOLD"), None)]
+    );
+    // Two blank expressions are invalid, and not the same Rust action.
+    assert_eq!(
+        with(""),
+        [0, 1].map(|index| (Invalid, row("mapping.actions", index, "rust"), None, None))
     );
 }
 

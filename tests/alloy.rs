@@ -699,6 +699,11 @@ pred Calls { Nested }
         "(A'.this/next_of[A] = A)",
         // Harmless here, but the guide excludes every dot before the name.
         "(some n.next_of[A])",
+        // Alloy rejects these, and the adapter must not read past an end.
+        "(Both[A, A, A, A, A])",
+        "(Both[A, (), A])",
+        "'",
+        "/",
         "Nested",
         "Calls",
         "(Calls or A' = A)",

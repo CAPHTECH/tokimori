@@ -296,6 +296,10 @@ fn unsupported_properties_and_assumptions_stay_visible() {
         ("strong_fair", false),
         ("strong_fair take, wait", false),
         ("leads_to state == ready ->", true),
+        ("inevitable state == 1done", true),
+        ("leads_to state == 1ready -> state == done", true),
+        ("leads_to state == ready -> state == 1done", true),
+        ("fair state == 1done", false),
     ] {
         let text = format!("{SCHEDULER}#: id: EXTRA\n{line}\n");
         let inventory = extract(&text).unwrap_or_else(|error| panic!("{line}: {error:?}"));
@@ -368,6 +372,7 @@ fn any_other_line_is_a_located_error() {
         "transition skip: * -> done",
         "transition skip: ready, busy -> done",
         "transition skip:ready->done",
+        "initial 1ready",
         "transition skip: ready -> done set ok",
         "default_fairness weak",
         "Strong_fair take",
