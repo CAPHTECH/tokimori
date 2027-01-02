@@ -1,6 +1,6 @@
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
-    slice,
+    mem, slice,
 };
 
 use crate::mapping::{
@@ -13,8 +13,10 @@ use super::{QuintError, Selection};
 mod declarations;
 mod lexer;
 mod temporal;
+mod uses;
 
 use declarations::{Declaration, Kind, Module};
+use uses::Uses;
 
 // Quint's verifier lets every state repeat.
 const SCOPE: Scope = Scope {
@@ -23,6 +25,8 @@ const SCOPE: Scope = Scope {
 };
 
 const PARAMETERS: &str = "the definition has parameters";
+const ANNOTATION: &str = "the selected val has no `: bool` annotation";
+const INIT: &str = "the initial action needs a `: bool` annotation or a body that is an assignment, `all` or `any`";
 const STEPS: &str = "the property observes steps or enabledness";
 const FAIR: &str =
     "weakFair and strongFair need a separate definition that the property uses as a premise";
@@ -56,22 +60,32 @@ pub(super) fn read_inventory<'a>(
     let reader = Reader::new(&module, selection)?;
     reader.reject_undecided()?;
     reader.reject_hidden_uses()?;
-    let declarations = module
-        .declarations
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| reader.fields[*index] != Some(Field::Excluded))
-        .map(|(index, declaration)| mapping::Declaration {
-            id: id(declaration),
-            requirement_ids: Vec::new(),
-            location: Location {
-                file: source.file,
-                line: declaration.line,
-            },
-            text: declaration.text,
-            meaning: reader.meaning(index),
-        })
-        .collect();
+    let mut declarations = Vec::new();
+    for (index, declaration) in module.declarations.iter().enumerate() {
+        let mut add = |id, text, meaning| {
+            declarations.push(mapping::Declaration {
+                id,
+                requirement_ids: Vec::new(),
+                location: Location {
+                    file: source.file,
+                    line: declaration.line,
+                },
+                text,
+                meaning,
+            });
+        };
+        let name = id(declaration);
+        match reader.fields[index] {
+            Some(Field::Excluded) => continue,
+            _ => add(name, declaration.text, reader.meaning(index)),
+        }
+        // Validation does not compare roles, so the selected names have their own facts.
+        match reader.fields[index] {
+            Some(Field::Init) => add("$init", name, fact("selected initial action")),
+            Some(Field::Step) => add("$step", name, fact("selected step action")),
+            _ => {}
+        }
+    }
     Ok(Inventory {
         sources: vec![source],
         declarations,
@@ -122,8 +136,11 @@ struct Reader<'t, 'a> {
     declarations: &'t [Declaration<'t, 'a>],
     indices: HashMap<&'a str, usize>,
     fields: Vec<Option<Field>>,
-    /// The selected `temporal` definitions that use a `temporal` definition.
-    users: Vec<Vec<&'a str>>,
+    /// Whether a selected `temporal` definition uses this one.
+    used: Vec<bool>,
+    /// The selected `temporal` definitions to which an assumption applies.
+    applies_to: Vec<Vec<usize>>,
+    observes_steps: Vec<bool>,
     /// `None` if the step is not a list of branches.
     branches: Option<HashSet<&'a str>>,
     variables: usize,
@@ -138,12 +155,20 @@ impl<'t, 'a> Reader<'t, 'a> {
             declarations,
             indices,
             fields,
-            users: Vec::new(),
+            used: Vec::new(),
+            applies_to: Vec::new(),
+            observes_steps: Vec::new(),
             branches: None,
             variables: declarations.iter().filter(|d| d.kind == Kind::Var).count(),
         };
-        reader.users = reader.find_users();
         reader.branches = reader.read_branches(selection.step);
+        reader.observes_steps = reader.find_step_observers();
+        let uses = reader.temporal_uses();
+        reader.used = uses.used();
+        let is_assumption: Vec<_> = (0..declarations.len())
+            .map(|index| reader.used[index] && reader.fairness(index).is_ok())
+            .collect();
+        reader.applies_to = uses.roots_by_assumption(&is_assumption);
         Ok(reader)
     }
 
@@ -156,44 +181,54 @@ impl<'t, 'a> Reader<'t, 'a> {
         self.fields[index] == Some(Field::Properties)
     }
 
-    fn find_users(&self) -> Vec<Vec<&'a str>> {
-        let used: Vec<_> = self
-            .declarations
-            .iter()
-            .map(|declaration| self.used_temporals(declaration))
-            .collect();
-        let mut users = vec![Vec::new(); used.len()];
-        for (index, declaration) in self.declarations.iter().enumerate() {
-            if declaration.kind != Kind::Temporal || !self.is_selected(index) {
-                continue;
-            }
-            let mut seen = HashSet::new();
-            let mut pending = used[index].clone();
-            while let Some(next) = pending.pop() {
-                if seen.insert(next) {
-                    users[next].extend(declaration.name);
-                    pending.extend(&used[next]);
-                }
-            }
-        }
-        users
-    }
-
-    /// The `temporal` definitions in the body of another one, without repetition.
-    fn used_temporals(&self, declaration: &Declaration<'_, '_>) -> Vec<usize> {
-        if declaration.kind != Kind::Temporal {
-            return Vec::new();
-        }
-        let mut used: Vec<_> = declaration
+    /// The declarations whose names occur in the body. A name that occurs twice is repeated.
+    fn named_in<'s>(
+        &'s self,
+        declaration: &'s Declaration<'_, '_>,
+    ) -> impl Iterator<Item = usize> + 's {
+        declaration
             .body
             .iter()
-            .filter_map(|token| self.find(token.text))
-            .filter(|(_, found)| found.kind == Kind::Temporal)
-            .map(|(index, _)| index)
-            .collect();
-        used.sort_unstable();
-        used.dedup();
-        used
+            .filter_map(|token| self.indices.get(token.text).copied())
+    }
+
+    /// The uses of `temporal` definitions in the bodies of `temporal` definitions.
+    fn temporal_uses(&self) -> Uses {
+        let is_temporal = |index: usize| self.declarations[index].kind == Kind::Temporal;
+        let successors = self.declarations.iter().enumerate().map(|(user, found)| {
+            self.named_in(found)
+                .filter(|index| is_temporal(user) && is_temporal(*index))
+                .collect()
+        });
+        Uses {
+            successors: successors.collect(),
+            roots: (0..self.declarations.len())
+                .filter(|index| is_temporal(*index) && self.is_selected(*index))
+                .collect(),
+        }
+    }
+
+    /// Marks the definitions with an operator on steps in their body or behind a value in it.
+    fn find_step_observers(&self) -> Vec<bool> {
+        let mut users = vec![Vec::new(); self.declarations.len()];
+        let mut pending = Vec::new();
+        for (user, declaration) in self.declarations.iter().enumerate() {
+            for index in self.named_in(declaration) {
+                if is_value(self.declarations[index].kind) {
+                    users[index].push(user);
+                }
+            }
+            if contains(declaration, &["next", "orKeep", "mustChange", "enabled"]) {
+                pending.push(user);
+            }
+        }
+        let mut observes = vec![false; users.len()];
+        while let Some(index) = pending.pop() {
+            if !mem::replace(&mut observes[index], true) {
+                pending.append(&mut users[index]);
+            }
+        }
+        observes
     }
 
     fn read_branches(&self, step: &str) -> Option<HashSet<&'a str>> {
@@ -219,7 +254,7 @@ impl<'t, 'a> Reader<'t, 'a> {
         for (index, declaration) in self.declarations.iter().enumerate() {
             let needs_decision = Field::Excluded.accepts(declaration.kind)
                 && self.fields[index].is_none()
-                && self.users[index].is_empty();
+                && !self.used[index];
             if let (true, Some(name)) = (needs_decision, declaration.name) {
                 return Err(QuintError::Unselected {
                     name: name.to_owned(),
@@ -268,10 +303,18 @@ impl<'t, 'a> Reader<'t, 'a> {
             Kind::Val if !self.is_selected(index) => Ok(fact("definition")),
             Kind::Action => self.action(index),
             _ if declaration.has_parameters => Err(PARAMETERS),
+            Kind::Val if !declaration.is_boolean => Err(ANNOTATION),
+            _ if self.is_selected(index) && self.observes_steps[index] => Err(STEPS),
             Kind::Val | Kind::Invariant => Ok(property(Property::Always(id(declaration)))),
             Kind::Observation => Ok(property(Property::Reachable(id(declaration)))),
             Kind::Temporal if self.is_selected(index) => self.property(declaration),
-            Kind::Temporal => self.assumption(index),
+            Kind::Temporal => self.fairness(index).map(|assumption| Meaning::Assumption {
+                assumption,
+                applies_to: self.applies_to[index]
+                    .iter()
+                    .map(|user| id(&self.declarations[*user]))
+                    .collect(),
+            }),
         };
         reading.unwrap_or_else(|reason| Meaning::Unsupported { reason })
     }
@@ -285,10 +328,13 @@ impl<'t, 'a> Reader<'t, 'a> {
         if field == Some(Field::Step) {
             return self.branches.as_ref().map(|_| fact("step")).ok_or(STEP);
         }
-        let is_branch = self
-            .branches
-            .as_ref()
-            .is_some_and(|branches| branches.contains(id(action)));
+        if field == Some(Field::Init)
+            && !action.is_boolean
+            && !temporal::is_plain_action(action.body)
+        {
+            return Err(INIT);
+        }
+        let is_branch = self.is_branch(id(action));
         let is_nondeterministic = contains(action, &["nondet", "oneOf", "any"]);
         Ok(fact(match (field, is_branch, is_nondeterministic) {
             (Some(_), _, false) => "initial",
@@ -301,9 +347,6 @@ impl<'t, 'a> Reader<'t, 'a> {
     }
 
     fn property(&self, declaration: &Declaration<'_, 'a>) -> Result<Meaning<'a>, &'static str> {
-        if contains(declaration, &["next", "orKeep", "mustChange", "enabled"]) {
-            return Err(STEPS);
-        }
         if contains(declaration, &["weakFair", "strongFair"]) {
             return Err(FAIR);
         }
@@ -344,25 +387,28 @@ impl<'t, 'a> Reader<'t, 'a> {
         })
     }
 
-    fn assumption(&self, index: usize) -> Result<Meaning<'a>, &'static str> {
+    fn is_branch(&self, name: &str) -> bool {
+        self.branches
+            .as_ref()
+            .is_some_and(|branches| branches.contains(name))
+    }
+
+    /// Reads a `temporal` definition that is used as a premise.
+    fn fairness(&self, index: usize) -> Result<Assumption<'a>, &'static str> {
+        if self.declarations[index].has_parameters {
+            return Err(PARAMETERS);
+        }
         let (assumption, subscript) =
             temporal::read_fairness(self.declarations[index].body).ok_or(NO_FAIRNESS)?;
         let (Assumption::Weak(action) | Assumption::Strong(action) | Assumption::Justice(action)) =
             assumption;
-        if !self
-            .branches
-            .as_ref()
-            .is_some_and(|branches| branches.contains(action))
-        {
+        if !self.is_branch(action) {
             return Err(NO_BRANCH);
         }
         if !subscript.is_some_and(|names| self.lists_every_variable(&names)) {
             return Err(SUBSCRIPT);
         }
-        Ok(Meaning::Assumption {
-            assumption,
-            applies_to: self.users[index].clone(),
-        })
+        Ok(assumption)
     }
 
     fn lists_every_variable(&self, names: &[&str]) -> bool {
@@ -437,6 +483,14 @@ fn select(
         }
     }
     Ok(fields)
+}
+
+/// Whether a property depends on a definition of this kind if it names it.
+fn is_value(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Val | Kind::PureVal | Kind::Def | Kind::Invariant | Kind::Observation
+    )
 }
 
 fn contains(declaration: &Declaration<'_, '_>, words: &[&str]) -> bool {

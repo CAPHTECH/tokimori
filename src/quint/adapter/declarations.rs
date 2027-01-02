@@ -24,6 +24,8 @@ pub(super) struct Declaration<'t, 'a> {
     /// `None` for an import, an export and an assumption without a name.
     pub(super) name: Option<&'a str>,
     pub(super) has_parameters: bool,
+    /// Whether the result is annotated with exactly `: bool`.
+    pub(super) is_boolean: bool,
     pub(super) line: usize,
     pub(super) text: &'a str,
     pub(super) tokens: &'t [Token<'a>],
@@ -59,7 +61,7 @@ pub(super) fn read_modules<'t, 'a>(
             return Err(unsupported(rest, open));
         }
         let close = open + rest[open].closing;
-        if &text[rest[1].start..rest[last].end()] == name {
+        if is_written_as(&rest[1..=last], name) {
             modules.push(Module {
                 line: first.line,
                 declarations: read_declarations(text, &rest[open + 1..close])?,
@@ -68,6 +70,14 @@ pub(super) fn read_modules<'t, 'a>(
         rest = &rest[close + 1..];
     }
     Ok(modules)
+}
+
+/// Compares the tokens with a name that has no spaces.
+fn is_written_as(tokens: &[Token<'_>], name: &str) -> bool {
+    let rest = tokens
+        .iter()
+        .try_fold(name, |rest, token| rest.strip_prefix(token.text));
+    rest == Some("")
 }
 
 fn read_declarations<'t, 'a>(
@@ -79,15 +89,17 @@ fn read_declarations<'t, 'a>(
         let head = read_head(rest)?;
         let length = declaration_length(rest, &head)?;
         let tokens = &rest[..length];
+        let (annotation, body) =
+            read_body(head.kind, &tokens[head.length..]).ok_or_else(|| unsupported(rest, 0))?;
         declarations.push(Declaration {
             kind: head.kind,
             name: head.name,
             has_parameters: head.has_parameters,
+            is_boolean: matches!(annotation, [colon, result] if colon.text == ":" && result.text == "bool"),
             line: first.line,
             text: &text[first.start..tokens[length - 1].end()],
             tokens,
-            body: read_body(head.kind, &tokens[head.length..])
-                .ok_or_else(|| unsupported(rest, 0))?,
+            body,
         });
         rest = &rest[length..];
         if text_at(rest, 0) == ";" {
@@ -229,27 +241,25 @@ fn begins_operand(token: &Token<'_>) -> bool {
 }
 
 fn can_end_declaration(tokens: &[Token<'_>], index: usize) -> bool {
-    let token = &tokens[index];
-    match token.kind {
-        TokenKind::Name | TokenKind::Operand => true,
-        TokenKind::Keyword => false,
-        // `import m.*` ends with a star.
-        TokenKind::Symbol if token.text == "*" => tokens[index - 1].text == ".",
-        TokenKind::Symbol => matches!(token.text, ")" | "]" | "}"),
-    }
+    // `import m.*` ends with a star.
+    tokens[index].ends_expression() || tokens[index].text == "*" && tokens[index - 1].text == "."
 }
 
-/// Returns `None` if the declaration lacks the part that must follow its head.
-fn read_body<'t, 'a>(kind: Kind, rest: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> {
+/// Separates the type annotation from the expression after `=`. Both are empty if this kind of
+/// declaration has no expression. Returns `None` if the part that must follow the head is missing.
+fn read_body<'t, 'a>(
+    kind: Kind,
+    rest: &'t [Token<'a>],
+) -> Option<(&'t [Token<'a>], &'t [Token<'a>])> {
     let next = text_at(rest, 0);
     match kind {
-        Kind::Import => Some(&[]),
-        Kind::Const | Kind::Var => (next == ":").then_some(&[]),
-        Kind::Type => matches!(next, "" | "=" | "[").then_some(&[]),
-        Kind::Assume => (next == "=").then(|| &rest[1..]),
+        Kind::Import => Some((&[], &[])),
+        Kind::Const | Kind::Var => (next == ":").then_some((&[], &[])),
+        Kind::Type => matches!(next, "" | "=" | "[").then_some((&[], &[])),
+        Kind::Assume if next != "=" => None,
         _ if matches!(next, "=" | ":") => {
             let (equals, _) = outer(rest).find(|(_, token)| token.text == "=")?;
-            Some(&rest[equals + 1..])
+            Some((&rest[..equals], &rest[equals + 1..]))
         }
         _ => None,
     }

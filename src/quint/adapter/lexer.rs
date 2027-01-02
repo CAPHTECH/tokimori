@@ -24,6 +24,15 @@ impl Token<'_> {
         self.kind == Kind::Name
     }
 
+    /// Whether an expression can end with this token.
+    pub(super) fn ends_expression(&self) -> bool {
+        match self.kind {
+            Kind::Name | Kind::Operand => true,
+            Kind::Keyword => false,
+            Kind::Symbol => matches!(self.text, ")" | "]" | "}"),
+        }
+    }
+
     pub(super) fn end(&self) -> usize {
         self.start + self.text.len()
     }
@@ -111,11 +120,13 @@ fn trivia_length(rest: &str) -> Option<Option<usize>> {
 }
 
 fn token_length(rest: &str) -> Option<(Kind, usize)> {
-    let word = count(rest, |byte| byte.is_ascii_alphanumeric() || byte == b'_');
     match rest.bytes().next()? {
         b'"' => Some((Kind::Operand, through(rest, 1, "\"")?)),
         b'0'..=b'9' => Some((Kind::Operand, integer_length(rest))),
-        b'a'..=b'z' | b'A'..=b'Z' | b'_' => Some((word_kind(&rest[..word]), word)),
+        b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
+            let length = count(rest, |byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            Some((word_kind(&rest[..length]), length))
+        }
         _ => SYMBOLS
             .iter()
             .find(|symbol| rest.starts_with(**symbol))

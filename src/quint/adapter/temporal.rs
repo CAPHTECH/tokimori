@@ -112,6 +112,41 @@ pub(super) fn braced<'t, 'a>(tokens: &'t [Token<'a>], keyword: &str) -> Option<&
     }
 }
 
+/// Whether the form of an action shows that it is Boolean: an assignment, `all` or `any`.
+pub(super) fn is_plain_action(body: &[Token<'_>]) -> bool {
+    let body = without_brackets(body, &["(", "{"]);
+    match body {
+        [variable, prime, equals, value @ ..]
+            if variable.is_name() && prime.text == "'" && equals.text == "=" =>
+        {
+            !has_weaker_operator(value)
+        }
+        _ => braced(body, "all").or(braced(body, "any")).is_some(),
+    }
+}
+
+/// Whether an operator ends the assigned value. `x' = 0 -> 1` is a pair with an assignment in it.
+fn has_weaker_operator(value: &[Token<'_>]) -> bool {
+    outer(value)
+        // The rest belongs to the last branch or to the lambda.
+        .take_while(|(_, token)| !matches!(token.text, "if" | "=>"))
+        .any(|(index, token)| match token.text {
+            "->" | "=" => true,
+            "and" | "or" | "iff" | "leadsTo" | "implies" => is_infix(&value[..index]),
+            _ => false,
+        })
+}
+
+/// Tells `p and q` from `and { p, q }` and `p.and(q)` by the tokens before the operator.
+fn is_infix(before: &[Token<'_>]) -> bool {
+    match before {
+        [.., last] if last.text == "." => false,
+        [.., dot, _] if dot.text == "." => true,
+        [.., last] => last.ends_expression(),
+        [] => false,
+    }
+}
+
 fn call<'t, 'a>(tokens: &'t [Token<'a>]) -> Option<(&'a str, &'t [Token<'a>])> {
     match tokens {
         [function, open, arguments @ .., _]
@@ -131,9 +166,13 @@ fn name<'a>(tokens: &[Token<'a>]) -> Option<&'a str> {
 }
 
 /// Removes the parentheses around all tokens, which can also be those of a tuple.
-fn without_parentheses<'t, 'a>(mut tokens: &'t [Token<'a>]) -> &'t [Token<'a>] {
+fn without_parentheses<'t, 'a>(tokens: &'t [Token<'a>]) -> &'t [Token<'a>] {
+    without_brackets(tokens, &["("])
+}
+
+fn without_brackets<'t, 'a>(mut tokens: &'t [Token<'a>], opening: &[&str]) -> &'t [Token<'a>] {
     while let [open, inner @ .., _] = tokens {
-        if open.text != "(" || open.closing != inner.len() + 1 {
+        if !opening.contains(&open.text) || open.closing != inner.len() + 1 {
             break;
         }
         tokens = inner;
