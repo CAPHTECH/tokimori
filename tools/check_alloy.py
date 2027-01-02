@@ -65,6 +65,14 @@ PROBES = (
           "abstract sig A {} lone sig L extends A {} sig B extends A {}\n"
           "x: run { no L and #B = 3 } for 3\ny: run { no L and #B = 2 } for 3",
           {"x": False, "y": True}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("difference if the parent comes first",
+          "abstract sig A {} lone sig L extends A {} abstract sig M extends A {} lone sig X, Y extends M {}\n"
+          "x: run { some X and some Y } for 2 A",
+          {"x": False}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("no difference if the extension comes first",
+          "abstract sig M extends A {} lone sig X, Y extends M {} abstract sig A {} lone sig L extends A {}\n"
+          "x: run { some X and some Y } for 2 A",
+          {"x": True}, ("run", "x"), {"$scope": "Unsupported"}),
     Probe("enumeration",
           "abstract sig A {} one sig B, C, D, E extends A {}\nx: run { #A = 4 } for 2\ny: run { #A != 4 } for 7",
           {"x": True, "y": False}, ("run", "x"), {"$scope": "signature scope"}),
@@ -88,6 +96,13 @@ PROBES = (
           "rigid: check { all x: A' | x' = x }",
           {"prime": False, "union": True, "call": False, "function": False, "later": False, "dot": False,
            "bound": False, "rigid": False}),
+    Probe("partial calls",
+          "sig T {} var sig A, B in T {}\npred p[x, y: set T] { some x' and some y' }\n"
+          "pred c[i: Int, x: set T] { some i and some x' }\n"
+          "box: check { (p[B])[A'] iff (some B' and some A'') }\ndot: check { A'.(p[B]) iff (some B' and some A'') }\n"
+          "groups: check { p[B][A'] iff (some B' and some A'') }\nflat: check { (p[B])[A'] iff (some B' and some A') }\n"
+          "counted: check { (c[sum a, b: T | 1])[A'] iff some A'' }\nwhole: check { p[B][A] iff (some B' and some A') }",
+          {"box": False, "dot": False, "groups": False, "flat": True, "counted": False, "whole": False}),
     Probe("recurrence excludes an example",
           "var sig A {} pred P { some A } pred Q { no A }\n"
           "fact Lock { always (A' = A) } fact J { always eventually (Q) }\nx: run { eventually P }\ny: run {}",
@@ -98,6 +113,12 @@ PROBES = (
     Probe("default horizon",
           "sig A { var f: lone A } x: run { some A }",
           {"x": True}, ("run", "x"), {"$steps": "default time horizon"}),
+)
+# Scopes that Alloy itself rejects, because they contradict a multiplicity.
+REJECTED = (
+    ("one sig S {}", "3 S"), ("one sig S {}", "0 S"), ("lone sig S {}", "2 S"), ("some sig S {}", "0 S"),
+    ("var one sig S {}", "0 S"), ("sig A {} one sig S extends A {}", "3 but 2 S"),
+    ("sig A {} lone sig S extends A {}", "3 but 2 S"), ("sig A {} some sig S extends A {}", "3 but 0 S"),
 )
 # The bounds that the Analyzer reports for the last two probes.
 HORIZONS = {"static command": (-1, -1), "default horizon": (1, 10)}
@@ -346,6 +367,16 @@ def probe(alloy, directory, index):
     return [["inventory", str(directory / f"{name}.als"), *case.command]] if case.command else []
 
 
+def check_rejected(alloy, directory):
+    for index, (signatures, scope) in enumerate(REJECTED):
+        path = directory / f"rejected{index}.als"
+        path.write_text(f"{signatures}\nx: run {{}} for {scope}\n")
+        result = run_command([*alloy, "exec", "--quiet", "--type", "none", "--output",
+                              str(directory / f"rejected{index}"), str(path)])
+        require(result.returncode != 0 and "has the multiplicity of" in result.stderr, f"{signatures} for {scope}",
+                f"expected an Alloy error, got exit {result.returncode}: {result.stderr.strip()}")
+
+
 def bounds(row):
     return [row.get(key) for key in ("bitwidth", "maxprefix", "minprefix", "overall", "scopes")]
 
@@ -469,6 +500,7 @@ def check(alloy, directory):
         for claim in CLAIMS:
             cases.append((variant, claim, commands, traces))
     check_conversion(alloy, directory)
+    check_rejected(alloy, directory)
     lines = [
         line for variant, claim, _, traces in cases
         for line in request(directory, variant, claim, traces.get(claim.label))

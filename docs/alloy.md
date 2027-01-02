@@ -134,8 +134,15 @@ these cases.
 |---|---|---|
 | The extensions must have more atoms than the signature's number. An `exactly` entry requires its number, and a static `one` requires 1. | It raises the signature's scope. | `sig A {}` and `one sig B, C extends A {}` with `exactly 1 A` admit two atoms. |
 | An `abstract` signature has some direct extensions with their own bound and some without. | It can limit the remaining extension to the difference. | `abstract sig A {}`, `lone sig L extends A {}` and `sig B extends A {}` with `3` exclude three atoms of `B`. |
+| An `abstract` signature has an entry, `one` or `lone`, and several direct extensions that all have their own bound. At least one of them has it only from its own extensions. | Depending on the order of the declarations, it can limit that extension to the difference. | `abstract sig A {}`, `lone sig L extends A {}`, `abstract sig M extends A {}` and `lone sig X, Y extends M {}` with `2 A` exclude `some X and some Y`. They admit it if `M` comes before `A`. |
 | No number applies to a top-level signature without its own bound. | It rejects the command. | `sig A {}` and `sig B {}` with `2 A` |
 | An entry or `extends` names a signature declared with `in`, or `extends` is cyclic or names no signature of the module. | It rejects the module or the command. | `sig B in A {}` with `1 B` |
+
+The adapter does not compare an entry with the signature's own multiplicity, and `$scope` stays a
+`Fact`. Alloy itself reports an error if the entry for a static `one` signature is not 1, if the entry
+for a static `lone` signature is more than 1, or if the entry for a `some` signature or a `var one`
+signature is 0. `var one` and `var lone` signatures can have larger entries, which Alloy uses as
+written.
 
 The first rule applies at every level, and to the default of 3. It does not apply to a signature
 whose size its extensions determine. An enumeration such as `abstract sig A {}` with
@@ -210,7 +217,9 @@ signature to every state.
 A transition relates a state to the next one. A constraint such as `always (A'' = A)` relates a state
 to the one after the next. No set of transitions between the same states expresses it, so it is
 `Unsupported`. Alloy substitutes the arguments of a call and the values of `let`. With
-`pred p[x: set A] { some x' }`, the call `p[A']` therefore means `some A''`.
+`pred p[x: set A] { some x' }`, the call `p[A']` therefore means `some A''`. An argument can also come
+from outside the brackets after the name. With `pred q[x, y: set A] { some x' and some y' }`, both
+`(q[B])[A']` and `A'.(q[B])` contain `some A''`.
 
 The adapter does not resolve expressions. It accepts a text only if these rules exclude nesting. A
 text is *next-state* if it contains the prime or `after`, or mentions a next-state predicate or
@@ -222,9 +231,10 @@ function.
 - If it contains `after`, it contains nothing else that is next-state, and only one `after`. Put the
   `after` into a predicate of its own to combine it.
 - A next-state text does not contain `let`.
-- A next-state predicate or function is not written after a dot. If it has parameters, its arguments
-  follow in square brackets. No bracket directly after the name or after another such bracket is
-  next-state.
+- A next-state predicate or function is not written after a dot. It has no path other than `this/`. If
+  it has parameters, it receives all its arguments in the square brackets that directly follow its
+  name, as in `q[A, B]` or `q[A][B]`. These brackets contain nothing next-state. Outside nested
+  brackets they contain no `|`, because the commas of a quantifier do not separate arguments.
 - Each next-state predicate or function that it mentions follows the same rules.
 
 The prime applies to the name before it and binds more tightly than every other operator, so

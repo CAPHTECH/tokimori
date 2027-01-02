@@ -276,6 +276,16 @@ fn a_scope_is_recorded_only_if_it_is_effective() {
             "abstract sig A {} abstract sig M extends A {} lone sig X, Y extends M {} sig B extends A {}",
             " for 3",
         ),
+        // The difference can depend on the order of the declarations. Alloy 6.2.0 admits an atom in
+        // both `X` and `Y` only in the second order.
+        (
+            "abstract sig A {} lone sig L extends A {} abstract sig M extends A {} lone sig X, Y extends M {}",
+            " for 2 A",
+        ),
+        (
+            "abstract sig M extends A {} lone sig X, Y extends M {} abstract sig A {} lone sig L extends A {}",
+            " for 2 A",
+        ),
         // The Analyzer rejects these.
         ("sig A {} sig B {}", " for 2 A"),
         ("sig A {} sig B in A {}", " for 3 but 1 B"),
@@ -301,6 +311,23 @@ fn a_scope_is_recorded_only_if_it_is_effective() {
             "abstract sig A {} abstract sig M extends A {} one sig X, Y extends M {} one sig Z extends A {}",
             " for 1",
         ),
+        // Without an entry for `A`, or with one extension, no difference arises.
+        (
+            "abstract sig A {} lone sig L extends A {} abstract sig M extends A {} lone sig X, Y extends M {}",
+            " for 2",
+        ),
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig X, Y extends M {}",
+            " for 2 A",
+        ),
+        (
+            "abstract sig A {} lone sig L extends A {} abstract sig M extends A {} lone sig X, Y extends M {}",
+            " for 2 A, 2 M",
+        ),
+        // Alloy itself rejects an entry that contradicts a multiplicity.
+        ("sig A {} one sig B {}", " for 3 but 3 B"),
+        ("sig A {} lone sig B {}", " for 3 but 2 B"),
+        ("sig A {} some sig B {}", " for 3 but 0 B"),
     ];
     let scope_of = |signatures: &str, bounds: &str| {
         let text = format!(
@@ -530,6 +557,9 @@ pred Some[x: set T] { some x }
 fun next_of[x: set T]: set T { x' }
 fun next_a: set T { A' }
 fun plain: set T { A }
+pred Both[x, y: set T] { some x' and some y' }
+fun both_of[x, y: set T]: set T { x' + y' }
+pred Counted[i: Int, x: set T] { some i and some x' }
 pred Nested { A'' = A }
 pred Calls { Nested }
 ";
@@ -554,6 +584,9 @@ pred Calls { Nested }
         "(P or after (some A))",
         "(NextSome[A] or A' = A)",
         "(let x = A | some x)",
+        "(Both[A, T.n] or this/Both[this/A, { t: T | t in A }])",
+        "(Both[A][T.n] and both_of[A, A] = A)",
+        "(Counted[#{ a, b: T | a = b }, A])",
     ] {
         assert_eq!(
             meaning(body),
@@ -587,6 +620,17 @@ pred Calls { Nested }
         "(some next_of[next_of[A]])",
         "(A'.Changes)",
         "((Changes)[A'])",
+        // A partial call can take its next argument from elsewhere.
+        "((Both[A])[A'])",
+        "(A'.(Both[A]))",
+        "(Both[A][A'])",
+        "((both_of[A])[A'] = A)",
+        "((Both[A])[A])",
+        // The quantifier is one argument with a comma.
+        "((Counted[sum a, b: T | 1])[A'])",
+        "(other/Changes[A])",
+        // Harmless here, but the guide excludes every dot before the name.
+        "(some n.next_of[A])",
         "Nested",
         "Calls",
         "(Calls or A' = A)",
