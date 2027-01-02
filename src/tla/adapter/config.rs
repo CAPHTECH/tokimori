@@ -1,5 +1,6 @@
 use super::cursor::Cursor;
 use super::lexer::{span, tokens, Kind, Token};
+use super::module::is_reserved;
 use super::{ErrorKind, Problem};
 
 /// Every statement word of TLC, including the unsupported ones.
@@ -53,25 +54,25 @@ impl<'a> Config<'a> {
         let mut selections = Vec::new();
         for statement in tokens.chunk_by(|_, next| !starts_statement(next)) {
             let mut cursor = Cursor::new(statement);
-            let (word, line) = cursor.name()?;
-            match word {
-                "SPECIFICATION" => {
+            let Token { kind, line, .. } = cursor.next()?;
+            match kind {
+                Kind::Name("SPECIFICATION") => {
                     let operator = cursor.name()?;
                     cursor.end()?;
                     if specification.replace(operator).is_some() {
                         return Err((line, ErrorKind::Duplicate));
                     }
                 }
-                "CONSTANT" | "CONSTANTS" => {
+                Kind::Name("CONSTANT" | "CONSTANTS") => {
                     one_or_more(&mut cursor, |cursor| {
                         constants.push(assignment(text, cursor)?);
                         Ok(())
                     })?;
                 }
-                "INVARIANT" | "INVARIANTS" => {
+                Kind::Name("INVARIANT" | "INVARIANTS") => {
                     select(&mut cursor, Selection::Invariant, &mut selections)?;
                 }
-                "PROPERTY" | "PROPERTIES" => {
+                Kind::Name("PROPERTY" | "PROPERTIES") => {
                     select(&mut cursor, Selection::Property, &mut selections)?;
                 }
                 _ => return Err((line, ErrorKind::Syntax)),
@@ -138,7 +139,8 @@ fn value(cursor: &mut Cursor<'_, '_>) -> Result<(), Problem> {
                 }
                 open_sets -= 1;
             }
-            Kind::Name(_) | Kind::Number(_) | Kind::String(_) => {}
+            Kind::Name(name) if !is_reserved(name) => {}
+            Kind::Number(_) | Kind::String(_) => {}
             _ => return Err((token.line, ErrorKind::Syntax)),
         }
         // A value is complete. It can be the last one of several sets.

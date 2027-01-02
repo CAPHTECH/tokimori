@@ -42,9 +42,9 @@ impl<'t, 'a> Specification<'t, 'a> {
         let ([initial, next, variables], conjuncts) =
             shape(module.text, &definition.body).map_err(|_| malformed)?;
 
-        let initial = resolve(module, initial)?;
-        let next = resolve(module, next)?;
-        let variables = resolve(module, variables)?;
+        let initial = resolve(module, root, initial)?;
+        let next = resolve(module, root, next)?;
+        let variables = resolve(module, root, variables)?;
         if initial == next || initial == variables || next == variables {
             return Err(malformed);
         }
@@ -67,7 +67,7 @@ impl<'t, 'a> Specification<'t, 'a> {
             next,
             variables,
             disjuncts: disjuncts
-                .map(|name| resolve(module, name))
+                .map(|name| resolve(module, next, name))
                 .collect::<Result<_, _>>()?,
             conjuncts,
         })
@@ -196,8 +196,15 @@ fn conjunct<'t, 'a>(
     })
 }
 
-fn resolve(module: &Module<'_>, (name, line): Reference<'_>) -> Result<usize, Problem> {
-    module.find(name).ok_or((line, ErrorKind::Undefined))
+/// Finds the definition that a name in the body of `user` refers to.
+fn resolve(
+    module: &Module<'_>,
+    user: usize,
+    (name, line): Reference<'_>,
+) -> Result<usize, Problem> {
+    module
+        .find_before(user, name)
+        .ok_or((line, ErrorKind::Undefined))
 }
 
 /// Whether the body is `<<v1, ..., vn>>` with each declared variable once.

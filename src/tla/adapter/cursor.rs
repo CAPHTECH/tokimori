@@ -1,4 +1,5 @@
 use super::lexer::{Kind, Token};
+use super::module::is_reserved;
 use super::{ErrorKind, Problem};
 
 /// Reads the tokens of one unit or statement from left to right.
@@ -49,7 +50,7 @@ impl<'t, 'a> Cursor<'t, 'a> {
     pub(super) fn name(&mut self) -> Result<(&'a str, usize), Problem> {
         let token = self.next()?;
         match token.kind {
-            Kind::Name(name) => Ok((name, token.line)),
+            Kind::Name(name) if !is_reserved(name) => Ok((name, token.line)),
             _ => Err((token.line, ErrorKind::Syntax)),
         }
     }

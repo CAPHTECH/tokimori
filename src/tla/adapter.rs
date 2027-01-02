@@ -68,7 +68,7 @@ pub(super) fn inventory<'a>(
         }
         let meaning = match selected.get(&index) {
             Some(Selection::Invariant) => invariant(definition, levels[index]),
-            Some(Selection::Property) => property(definition, &module, &levels),
+            Some(Selection::Property) => property(&module, index, &levels),
             None => Meaning::Fact {
                 role: roles.get(&index).copied().unwrap_or("operator"),
             },
@@ -184,10 +184,11 @@ fn invariant<'a>(definition: &Definition<'a>, level: Level) -> Meaning<'a> {
     }
 }
 
-fn property<'a>(definition: &Definition<'a>, module: &Module<'a>, levels: &[Level]) -> Meaning<'a> {
+fn property<'a>(module: &Module<'a>, index: usize, levels: &[Level]) -> Meaning<'a> {
     use Kind::{Name, Symbol};
     // No supported form has more than three tokens.
-    let kinds: Vec<_> = definition.body.iter().take(4).map(Token::kind).collect();
+    let body = module.definitions[index].body.iter();
+    let kinds: Vec<_> = body.take(4).map(Token::kind).collect();
     let (property, operands) = match *kinds.as_slice() {
         [Symbol("[]"), Name(p)] => (Property::Always(p), [p, p]),
         [Symbol("[]"), Symbol("~"), Name(p)] => (Property::Never(p), [p, p]),
@@ -201,8 +202,8 @@ fn property<'a>(definition: &Definition<'a>, module: &Module<'a>, levels: &[Leve
     };
     let is_predicate = |name| {
         module
-            .find(name)
-            .is_some_and(|index| levels[index] == Level::State)
+            .find_before(index, name)
+            .is_some_and(|operand| levels[operand] == Level::State)
     };
     if operands.into_iter().all(is_predicate) {
         holds(property)

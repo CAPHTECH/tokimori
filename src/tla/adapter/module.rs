@@ -6,8 +6,9 @@ use super::{ErrorKind, Problem};
 
 const LIBRARY: [&str; 4] = ["Naturals", "Integers", "Sequences", "FiniteSets"];
 
-/// The words that no body can contain.
-const UNIT_WORDS: [&str; 16] = [
+/// The reserved words that no body can contain. The first ones start a unit, and the others belong to
+/// proofs and to those units.
+const FORBIDDEN_WORDS: [&str; 38] = [
     "ASSUME",
     "ASSUMPTION",
     "AXIOM",
@@ -15,6 +16,7 @@ const UNIT_WORDS: [&str; 16] = [
     "CONSTANTS",
     "COROLLARY",
     "EXTENDS",
+    "HIDE",
     "INSTANCE",
     "LEMMA",
     "LOCAL",
@@ -22,8 +24,29 @@ const UNIT_WORDS: [&str; 16] = [
     "PROPOSITION",
     "RECURSIVE",
     "THEOREM",
+    "USE",
     "VARIABLE",
     "VARIABLES",
+    "ACTION",
+    "BY",
+    "DEF",
+    "DEFINE",
+    "DEFS",
+    "HAVE",
+    "NEW",
+    "OBVIOUS",
+    "OMITTED",
+    "ONLY",
+    "PICK",
+    "PROOF",
+    "PROVE",
+    "QED",
+    "STATE",
+    "SUFFICES",
+    "TAKE",
+    "TEMPORAL",
+    "WITH",
+    "WITNESS",
 ];
 
 /// The level of an operator, in increasing order.
@@ -57,7 +80,13 @@ impl<'a> Module<'a> {
     pub(super) fn read(text: &'a str) -> Result<Self, Problem> {
         let tokens = tokens(text)?;
         let mut units = tokens.chunk_by(|_, next| !next.first);
-        header(text, units.next().unwrap_or_default())?;
+        header(text, &tokens)?;
+        let mut cursor = Cursor::new(units.next().unwrap_or_default());
+        cursor.expect(Kind::Dashes)?;
+        cursor.expect(Kind::Name("MODULE"))?;
+        cursor.name()?;
+        cursor.expect(Kind::Dashes)?;
+        cursor.end()?;
 
         let mut module = Self {
             text,
@@ -142,86 +171,74 @@ impl<'a> Module<'a> {
         self.indices.get(name).copied()
     }
 
-    /// The definitions whose names occur in the body of this one.
-    fn references<'s>(&'s self, index: usize) -> impl Iterator<Item = usize> + 's {
-        let body = self.definitions[index].body.iter();
-        body.filter_map(|token| match token.kind {
-            Kind::Name(name) => self.find(name),
+    /// The definition that this name refers to in the body of `user`, which is an earlier one.
+    pub(super) fn find_before(&self, user: usize, name: &str) -> Option<usize> {
+        self.find(name).filter(|&used| used < user)
+    }
+
+    /// The definitions that the body of this one refers to.
+    fn references<'s>(&'s self, user: usize) -> impl Iterator<Item = usize> + 's {
+        let body = self.definitions[user].body.iter();
+        body.filter_map(move |token| match token.kind {
+            Kind::Name(name) => self.find_before(user, name),
             _ => None,
         })
     }
 
-    /// Marks the definitions that the roots reach by name.
+    /// Marks the definitions that the roots reach by reference.
     pub(super) fn reached(&self, roots: impl Iterator<Item = usize>) -> Vec<bool> {
         let mut reached = vec![false; self.definitions.len()];
-        let mut pending: Vec<_> = roots.collect();
-        while let Some(index) = pending.pop() {
-            if !reached[index] {
-                reached[index] = true;
-                pending.extend(self.references(index));
+        for root in roots {
+            reached[root] = true;
+        }
+        // Every user of a definition comes after it.
+        for user in (0..reached.len()).rev() {
+            if reached[user] {
+                for used in self.references(user) {
+                    reached[used] = true;
+                }
             }
         }
         reached
     }
 
-    /// The level of each definition, including the operators that it names.
+    /// The level of each definition, including its references.
     pub(super) fn levels(&self) -> Vec<Level> {
-        let mut users = vec![Vec::new(); self.definitions.len()];
-        for user in 0..self.definitions.len() {
-            for used in self.references(user) {
-                users[used].push(user);
-            }
-        }
-        let own: Vec<_> = self
-            .definitions
-            .iter()
-            .map(|definition| own_level(&definition.body))
-            .collect();
-        let mut levels = vec![Level::State; own.len()];
-        for level in [Level::Temporal, Level::Action] {
-            let mut pending: Vec<_> = (0..own.len())
-                .filter(|&index| own[index] == level)
-                .collect();
-            while let Some(index) = pending.pop() {
-                if levels[index] < level {
-                    levels[index] = level;
-                    pending.extend(&users[index]);
-                }
-            }
+        let mut levels = Vec::with_capacity(self.definitions.len());
+        for (index, definition) in self.definitions.iter().enumerate() {
+            let used = self.references(index).map(|used| levels[used]);
+            let level = used.fold(own_level(&definition.body), Level::max);
+            levels.push(level);
         }
         levels
     }
 }
 
-fn is_reserved(word: &str) -> bool {
-    UNIT_WORDS.contains(&word) || matches!(word, "LET" | "IN")
+/// Whether the word cannot be a name.
+pub(super) fn is_reserved(word: &str) -> bool {
+    FORBIDDEN_WORDS.contains(&word) || matches!(word, "LET" | "IN")
 }
 
-/// Checks `---- MODULE Name ----`.
-fn header(text: &str, unit: &[Token<'_>]) -> Result<(), Problem> {
-    let mut kinds = unit.iter().map(Token::kind);
-    if kinds.next() != Some(Kind::Dashes) || kinds.next() != Some(Kind::Name("MODULE")) {
+/// Checks that TLC reads the module from the first two tokens, `---- MODULE`.
+fn header(text: &str, tokens: &[Token<'_>]) -> Result<(), Problem> {
+    let [row, module, ..] = tokens else {
+        return Err((1, ErrorKind::Missing("MODULE")));
+    };
+    if row.kind != Kind::Dashes || module.kind != Kind::Name("MODULE") {
         return Err((1, ErrorKind::Missing("MODULE")));
     }
-    let Token {
-        first, start, line, ..
-    } = unit[0];
-    if !first {
-        return Err((line, ErrorKind::Syntax));
+    check_preamble(&text[..row.start])?;
+    if !row.first || text[row.end..module.start].contains(|c| c != ' ') {
+        return Err((row.line, ErrorKind::Syntax));
     }
-    check_preamble(&text[..start])?;
-    let mut cursor = Cursor::new(unit);
-    cursor.expect(Kind::Dashes)?;
-    cursor.expect(Kind::Name("MODULE"))?;
-    name(&mut cursor)?;
-    cursor.expect(Kind::Dashes)?;
-    cursor.end()
+    Ok(())
 }
 
-/// TLC takes the first header in the file, even inside a comment.
+/// TLC takes the first row that only spaces separate from `MODULE`, even inside a comment.
 fn check_preamble(text: &str) -> Result<(), Problem> {
     let mut words = text.match_indices("MODULE");
-    match words.find(|(at, _)| text[..*at].trim_end().ends_with("----")) {
+    let header = words.find(|&(at, _)| text[..at].trim_end_matches(' ').ends_with("----"));
+    match header {
         Some((at, _)) => {
             let line = newlines(&text.as_bytes()[..at]) + 1;
             Err((line, ErrorKind::Syntax))
@@ -230,20 +247,11 @@ fn check_preamble(text: &str) -> Result<(), Problem> {
     }
 }
 
-fn name<'a>(cursor: &mut Cursor<'_, 'a>) -> Result<(&'a str, usize), Problem> {
-    let (name, line) = cursor.name()?;
-    if is_reserved(name) {
-        Err((line, ErrorKind::Syntax))
-    } else {
-        Ok((name, line))
-    }
-}
-
 /// Reads the rest of the unit as one or more names with commas between them.
 fn names<'a>(cursor: &mut Cursor<'_, 'a>) -> Result<Vec<(&'a str, usize)>, Problem> {
-    let mut names = vec![name(cursor)?];
+    let mut names = vec![cursor.name()?];
     while cursor.skip(",") {
-        names.push(name(cursor)?);
+        names.push(cursor.name()?);
     }
     cursor.end()?;
     Ok(names)
@@ -264,7 +272,7 @@ fn check_body(body: &[Token<'_>]) -> Result<(), Problem> {
                 open_lets -= 1;
                 true
             }
-            Kind::Name(word) => word != "IN" && !UNIT_WORDS.contains(&word),
+            Kind::Name(word) => word != "IN" && !FORBIDDEN_WORDS.contains(&word),
             Kind::Symbol("==") => {
                 let named = matches!(previous, Some(Kind::Name(name)) if !is_reserved(name));
                 open_lets > 0 && named
@@ -287,7 +295,9 @@ fn own_level(body: &[Token<'_>]) -> Level {
         Kind::Fairness(_) | Kind::Symbol("[]" | "<>" | "~>" | "-+->" | "\\EE" | "\\AA") => {
             Level::Temporal
         }
-        Kind::Symbol("'" | "\\cdot") | Kind::Name("UNCHANGED" | "ENABLED") => Level::Action,
+        Kind::Symbol("'" | "\\cdot" | "]_" | ">>_") | Kind::Name("UNCHANGED" | "ENABLED") => {
+            Level::Action
+        }
         _ => Level::State,
     });
     levels.max().unwrap_or(Level::State)
