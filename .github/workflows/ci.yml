@@ -44,6 +44,7 @@ jobs:
           done
           cargo +stable run --example tla --features tla --locked
           cargo +stable run --example alloy --features alloy --locked
+          cargo +stable run --example quint --features quint --locked
       - name: Build documentation
         env:
           RUSTDOCFLAGS: "-D warnings"

@@ -12,6 +12,7 @@ spec_paths = [
   "src/generate.rs",
   "src/mapping.rs",
   "src/tla.rs",
+  "src/quint.rs",
   "src/xiryu.rs",
   "examples/tla.rs",
   "examples/tla/",
@@ -25,9 +26,12 @@ spec_paths = [
   "docs/delivery.md",
   "docs/generate.md",
   "docs/mapping.md",
+  "docs/quint.md",
   "docs/spec-to-test.md",
   "docs/tla.md",
   "docs/xiryu.md",
+  "examples/quint.rs",
+  "examples/quint/",
 ]
 
 [volatile]
@@ -37,6 +41,7 @@ impl_paths = [
   "src/generate/",
   "src/mapping/",
   "src/tla/",
+  "src/quint/",
   "src/xiryu/",
 ]
 

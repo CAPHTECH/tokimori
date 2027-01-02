@@ -17,6 +17,7 @@ all-features = true
 [features]
 alloy = []
 generate = []
+quint = []
 tla = []
 xiryu = []
 
@@ -27,6 +28,10 @@ required-features = ["alloy"]
 [[example]]
 name = "generate"
 required-features = ["generate"]
+
+[[example]]
+name = "quint"
+required-features = ["quint"]
 
 [[example]]
 name = "tla"
