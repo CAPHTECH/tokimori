@@ -16,6 +16,10 @@ Keep a declaration without an exact Rust meaning as `Meaning::Unsupported` and r
 - Each Rust expression observes the intended state. An action has the same enablement and occurrence as the source action.
 - The test uses the formula, scope and assumptions that its binding records.
 
+## Generate the tests
+
+With the optional `generate` feature, `tokimori::generate::generate` writes one Rust test file from the validated mapping. Use it if the properties are `Always`, `Never`, `Eventually`, `InfinitelyOften`, `Response` or `Reachable`. State the expected trigger of each response from the specification. Have the mapping reviewed before you generate, and read the diff. Call `status` before replacing a file, and never overwrite one that is handwritten or edited. Break the implementation once and confirm that the intended test fails. [Generated tests](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/generate.md)
+
 ## Report three separate results
 
 | Result | What it says |

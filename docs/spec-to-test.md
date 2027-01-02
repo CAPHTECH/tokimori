@@ -4,7 +4,7 @@
 
 ## Principles for writing tests
 
-The initial scope is `.dsl` files in xiryu's `state_machine` domain. AI helps extract the specified properties, identify candidate mappings to the implementation, write Rust tests, and explain failures. Review decisions that change the specification's meaning or the scope of verification separately from test writing. Later, a deterministic translator can target the same API wherever the semantics and mappings have been established.
+The initial scope is `.dsl` files in xiryu's `state_machine` domain. AI helps extract the specified properties, identify candidate mappings to the implementation, write Rust tests, and explain failures. Review decisions that change the specification's meaning or the scope of verification separately from test writing. Once the semantics and the mapping are established, the [test generator](generate.md) can write the test functions.
 
 Each test answers two questions.
 
@@ -65,7 +65,7 @@ Apply these translation rules once the semantics have been confirmed to match. E
 
 For a response property with an antecedent, check the antecedent as well as the property. `check_response` reports raw antecedent reachability under the default execution scope. Use `check_response_fair` to check whether an eligible execution visits the antecedent under explicit fairness and default terminal stuttering. To exclude runs that end at a terminal state, use `check_response_fair_with_options` with `TerminalSemantics::InfinitePathsOnly`. If the antecedent is intentionally unreachable, document that assumption and its rationale before setting the expectation.
 
-The proposed automatic translator excludes bounds in steps, real-time constraints, fairness assumptions, histories and relations between states, branching temporal logic, probabilities, and unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer automatic translation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
+The [test generator](generate.md) has no form for bounds in steps, real-time constraints, histories and relations between states, branching temporal logic, probabilities, or unresolved quantifiers. For example, translating completion within three actions to unbounded `F` would allow completion on the fourth action. Also defer generation when the specification and implementation disagree on permitted termination, no-op transitions, or the meaning of a step. Preserve the difference between the source language's exploration depth and the temporal bounds a test is supposed to check.
 
 #### Choose the terminal policy
 
@@ -124,42 +124,34 @@ Finally, report the declaration-to-test mapping, execution results,
 counterexamples, and what remains unchecked.
 ```
 
-## Future automatic generation
+## Generate the tests from a reviewed mapping
 
-Use the tables above and the [worked Rust example](delivery.md) to write tests today. The optional export feature consumes a Rust witness and mapping. A future generator would retain the checker's API and the handwritten `Model` and run its specification reader during generation.
+Write tests by hand with the tables above, or generate them with the optional `generate` Cargo
+feature. `tokimori::generate` takes a `mapping::Inventory`, its reviewed `mapping::Mapping` and a
+small configuration, and returns one Rust test file. It keeps the handwritten `Model`.
 
 ```text
-xiryu frontend → parsed declarations and provenance → check semantic compatibility
-                                                             ↓
-reviewed mapping to Rust ────────────────────────▶ determine the content of each test
-                                                             ↓
-                                                     Rust test functions
+adapter or handwritten list → Inventory ─┐
+                                         ├─▶ mapping::validate ─▶ generate ─▶ Rust test functions
+review of Rust observations → Mapping  ──┘
 ```
 
-### Minimum information exchanged during generation
+- The generator refuses the whole file if a declaration is missing, stale, ambiguous or
+  unsupported. Keep a handwritten test for a formula outside its subset, and leave that declaration
+  out of the generated inventory only after recording the reason.
+- Each test supplies the fairness assumptions and the terminal policy of its declaration, and
+  checks the expected trigger of a response separately from the verdict.
+- Identical inputs give identical files. A check in CI finds stale output. Handwritten and edited
+  files are never replaced.
 
-The following table describes the internal data model. It adds no user-authored specification files. Obtain provenance from the original tooling and Rust symbols from the reviewed mapping. Limit code generation to the reviewed mapping instead of inserting free-form Rust expressions from the formal specification.
+[Generated tests](generate.md) describes the supported properties, the diagnostics, the file format
+and the review before generation.
 
-| Information | Delivery example | Purpose |
-|---|---|---|
-| Domain, specification unit, declaration kind, and ID | `state_machine` / `delivery.dsl` / `leads_to` / `REQ_DELIVERY_01` | Identify the declaration uniquely. Use line numbers for diagnostics. |
-| Set of requirement IDs, source file and version, and declaration location | `REQ_DELIVERY_01`, the `leads_to` declaration in `delivery.dsl` | Review changes and trace failures. |
-| Check kind and syntax tree | `All(G(Implies(Pending,F(Done))))` | Keep universal LTL and `Reach(Retrying)` as different kinds of check. |
-| Model and proposition mapping | `Delivery`, `Phase::Pending`, `Phase::Done` | Refer to verified Rust types and paths. |
-| Semantics and scope | One job, one accepted action per step, state persists at termination, no fairness | Confirm that the model and specification have matching semantics. |
-| Test role | Main check / antecedent reachability / branch reachability / transition comparison | Distinguish tests generated from the same declaration. |
+### Correspondence with xiryu's lowered output
 
-The key for each generated function combines the specification unit, declaration kind, stable declaration ID, target model, and role. Supplementary checks use identifiers from the source action or model. Report any collisions when converting keys to Rust identifiers. Use the key to fix the generation order independently of timestamps and local absolute paths.
-
-### Translating from xiryu
-
-This proposal is based on [the observed output for the delivery example](delivery.md#verification-record). The inputs are the original `.dsl`, the domain definition, the xiryu version, and the mapping to the target Rust model. Resolve any included files at the same version.
-
-1. Run `xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` to inspect the specification and the lowered output. For machine processing, read the `--json` result and the exit code. The verdict and the ability to generate tests are independent. If the specification itself has a counterexample, report it first and keep the test expectation as written.
-2. The proposed generator uses a pinned version of xiryu's declarative frontend to obtain the original declaration, `#: id:`, provenance, and formula. The CLI's verdict JSON alone cannot recover the formula. The observed `.xry` output contained `always_eventually` and omitted the ID. Defer generation if the lowered output cannot be traced back to its source.
-3. Build typed formulas using the mapping below. The project's mapping supplies concrete associations such as `state == Pending` to `Phase::Pending`. Diagnose unsupported macros and arguments. Account explicitly for `assume` and defer declarations with fairness to reviewed, handwritten checks.
-4. On a Core `.xry` file, `xiryu conformance --export-contracts - delivery.xry` helps inspect transition preconditions and postconditions. The observed output contained no list of LTL formulas. For simple equality conditions over enums, as in the delivery example, it can also support comparison of all state-action pairs. Verify any generalization to complex effects separately.
-5. Emit the [main and supplementary checks](delivery.md#tests-from-the-specification). Report separately the xiryu specification verdicts, Rust transition comparisons, and Tokimori all-path checks. If the corresponding action sequence can be reconstructed, use `xiryu trace check --domain state_machine` to determine whether the counterexample is a path in the specification. A transition missing from the specification leaves the Rust implementation's violation in place.
+`xiryu check --domain state_machine --emit-xry delivery.xry delivery.dsl` shows how xiryu lowers a
+specification. Use it to confirm the meaning of a property. The lowered output omits the
+declaration ID, so the original source remains the provenance.
 
 | `state_machine` property | Lowered Core | Main Rust check |
 |---|---|---|
@@ -169,12 +161,3 @@ This proposal is based on [the observed output for the delivery example](deliver
 | `leads_to P -> Q` | `always_eventually P -> Q` | G (P → F Q) |
 
 `mode bmc` and `mode ltl` are bounded. Report their assurance scope separately when checking the same formula over all paths. For `ltl_complete`, consult the `Scope` field when the result is `VERIFIED`. Treat `VACUOUS` and `INCONCLUSIVE` as distinct from a satisfied property. Reachability is a separate observation used to check test effectiveness. `inevitable` expresses a different check.
-
-### Completion criteria for regeneration
-
-- Keep the handwritten model and the generated functions in separate modules. The generator rewrites only the generated files it manages. Ordinary test runs are independent of the generator.
-- Report the status and corresponding artifact for every input declaration using generated, covered by hand, or deferred. For unsupported properties, unknown schemas, missing IDs, and ambiguous mappings, report the reason and original location. Mark the result incomplete whenever a declaration is deferred.
-- Confirm that identical inputs produce no diff on regeneration and that property changes, deletions, and additions produce the corresponding diffs. After a failed regeneration, treat any existing generated files as output from the previous run.
-- Type-check the generated Rust and confirm that the relevant tests are registered and executed. Along with the correct version, use the [two faults](delivery.md#checking-test-sensitivity) to confirm that the expected differences are observed.
-
-When adding support for another xiryu domain, start with the same small example. Check that the treatment of time, path quantification, termination, and assumptions agrees. Restrict automatic generation of executable tests to syntax whose semantics are already supported.
