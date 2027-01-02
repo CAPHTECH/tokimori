@@ -20,7 +20,7 @@ For the checker, conformance tests read the initial state labels according to th
 
 `cargo test --test conformance` checks agreement with the independent evaluator, counterexample replay, search limits, and the delivery example. A regular `cargo test` runs the checker unit tests, conformance tests, and the [README examples](../README.md) as doctests. The Stop hook runs these tests and checks the delivery specification through `python3 tools/harness.py all`.
 
-Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test response_fair` for the [fair response and terminal semantics tests](../tests/response_fair.rs). Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs).
+Run `cargo test --test fairness` for the [fairness conformance tests](../tests/fairness.rs), including independently checked fair witnesses and exhaustive enumeration of two-state graphs with two action labels and fixed propositions. Run `cargo test --test response_fair` for the [fair response and terminal semantics tests](../tests/response_fair.rs). Run `cargo test --test diagnostics` for the [public diagnostics tests](../tests/diagnostics.rs). Run `cargo test --all-features --test xiryu` for the [xiryu adapter conformance tests](../tests/xiryu.rs) and `cargo test --all-features --test xiryu_inventory` for the [fairness-aware extraction tests](../tests/xiryu_inventory.rs).
 
 Run `cargo test --test mapping` for the [mapping validation tests](../tests/mapping.rs), with one test for each [documented rule](mapping.md#rules).
 
@@ -44,6 +44,7 @@ cargo test --workspace --no-run
 | Print the exported delivery retry witness | `cargo run --example delivery --features xiryu` |
 | Compare counterexamples, compact a fair witness, and reuse a successor cache | `cargo run --example shortest` |
 | Validate a handwritten specification mapping and replay its evidence | `cargo run --example mapping` |
+| Compare fairness-aware extraction and verdicts with xiryu 0.15.0 | `python3 tools/check_xiryu_fairness.py` |
 | Cross-check total three-state graphs and terminal controls | `python3 tools/check_state_machine.py` |
 | Run harness regression tests | `python3 -B tools/test_harness.py -v` |
 | Run Stop hook regression tests | `python3 -B tools/test_stop_hook.py -v` |
