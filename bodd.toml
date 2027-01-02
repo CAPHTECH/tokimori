@@ -9,17 +9,24 @@ spec_paths = [
   "examples/alloy/",
   "src/alloy.rs",
   "src/lib.rs",
+  "src/generate.rs",
   "src/mapping.rs",
+  "src/tla.rs",
   "src/xiryu.rs",
+  "examples/tla.rs",
+  "examples/tla/",
   "tests/",
+  "tools/check_generate.py",
   "tools/test_harness.py",
   "tools/check_alloy.py",
   "tools/check_alloy.rs",
   "docs/alloy.md",
   "docs/checker.md",
   "docs/delivery.md",
+  "docs/generate.md",
   "docs/mapping.md",
   "docs/spec-to-test.md",
+  "docs/tla.md",
   "docs/xiryu.md",
 ]
 
@@ -27,7 +34,9 @@ spec_paths = [
 impl_paths = [
   "src/alloy/",
   "src/engine/",
+  "src/generate/",
   "src/mapping/",
+  "src/tla/",
   "src/xiryu/",
 ]
 

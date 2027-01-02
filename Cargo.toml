@@ -16,11 +16,21 @@ all-features = true
 
 [features]
 alloy = []
+generate = []
+tla = []
 xiryu = []
 
 [[example]]
 name = "alloy"
 required-features = ["alloy"]
+
+[[example]]
+name = "generate"
+required-features = ["generate"]
+
+[[example]]
+name = "tla"
+required-features = ["tla"]
 
 [[example]]
 name = "xiryu_fairness"

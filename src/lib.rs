@@ -8,6 +8,12 @@ pub mod mapping;
 #[cfg(feature = "alloy")]
 pub mod alloy;
 
+#[cfg(feature = "generate")]
+pub mod generate;
+
+#[cfg(feature = "tla")]
+pub mod tla;
+
 #[cfg(feature = "xiryu")]
 pub mod xiryu;
 
