@@ -71,7 +71,6 @@ struct Check {
 /// The inputs by name. Only the inventory decides an order.
 struct Rows<'i, 'a> {
     model: &'a str,
-    positions: HashMap<&'a str, usize>,
     revisions: HashMap<&'a str, &'a str>,
     tests: HashMap<&'a str, &'i TestBinding<'a>>,
     facts: HashMap<&'a str, &'a str>,
@@ -79,14 +78,15 @@ struct Rows<'i, 'a> {
     actions: HashMap<&'a str, &'i ActionMapping<'a>>,
     /// The assumptions for each property, in inventory order.
     assumptions: HashMap<&'a str, Vec<Assumed<'a>>>,
+    /// The properties for each assumption, in inventory order.
+    targets: HashMap<&'a str, Vec<&'a str>>,
     triggers: HashMap<&'a str, Trigger>,
 }
 
 impl<'i, 'a> Rows<'i, 'a> {
     fn new(inventory: &Inventory<'a>, mapping: &'i Mapping<'a>, config: &Config<'a>) -> Self {
-        let declarations = inventory.declarations.iter();
         let mut assumptions = HashMap::<_, Vec<_>>::new();
-        for declaration in declarations.clone() {
+        for declaration in &inventory.declarations {
             if let Meaning::Assumption {
                 assumption,
                 applies_to,
@@ -98,6 +98,13 @@ impl<'i, 'a> Rows<'i, 'a> {
                 }
             }
         }
+        let mut targets = HashMap::<_, Vec<_>>::new();
+        for declaration in &inventory.declarations {
+            for (assumption, _) in assumptions.get(declaration.id).into_iter().flatten() {
+                let properties = targets.entry(*assumption).or_default();
+                properties.push(declaration.id);
+            }
+        }
         let sources = inventory.sources.iter();
         let tests = mapping.tests.iter();
         let facts = mapping.facts.iter();
@@ -106,7 +113,6 @@ impl<'i, 'a> Rows<'i, 'a> {
         let triggers = config.triggers.iter();
         Self {
             model: mapping.model,
-            positions: declarations.enumerate().map(|(i, d)| (d.id, i)).collect(),
             revisions: sources.map(|row| (row.file, row.revision)).collect(),
             tests: tests.map(|row| (row.declaration.id, row)).collect(),
             facts: facts
@@ -115,6 +121,7 @@ impl<'i, 'a> Rows<'i, 'a> {
             predicates: predicates.map(|row| (row.predicate, row)).collect(),
             actions: actions.map(|row| (row.action, row)).collect(),
             assumptions,
+            targets,
             triggers: triggers.map(|row| (row.declaration, row.trigger)).collect(),
         }
     }
@@ -129,17 +136,16 @@ impl<'i, 'a> Rows<'i, 'a> {
                 out.push_str(&format!("property, test {test}\n"));
                 return Ok(out);
             }
-            Meaning::Assumption {
-                assumption,
-                applies_to,
-            } => {
-                let mut properties = applies_to.clone();
-                properties.sort_by_key(|id| self.positions.get(id));
+            Meaning::Assumption { assumption, .. } => {
+                let properties = self
+                    .targets
+                    .get(id)
+                    .ok_or_else(|| inconsistent(Category::Missing, Subject::Assumption(id)))?;
                 let (kind, name) = constraint(*assumption);
                 out.push_str(&format!(
                     "assumption {kind} {} for {}\n",
                     Quoted(name),
-                    quoted_list(&properties)
+                    quoted_list(properties)
                 ));
                 None
             }
@@ -181,13 +187,15 @@ impl<'i, 'a> Rows<'i, 'a> {
         let check = self.check(id, property, scope, assumptions)?;
         Ok(format!(
             "
-{comments}#[test]
+{comments}#[::core::prelude::v1::test]
 fn {test}() {{
-    let (model, {names}) = (
-        // Model
-        &{model},
-{values}    );
-    let evidence = tokimori_generated::Evidence {{
+    let (model, {names}) = tokimori_generated::mapped(|| {{
+        (
+            // Model
+            {model},
+{values}        )
+    }});
+    let evidence = &tokimori_generated::Evidence {{
         requirements: &[{requirements}],
         declaration: {id},
         location: {location},
@@ -309,11 +317,11 @@ fn {test}() {{
         let atom = self.atom(name)?;
         Ok(Check {
             names: "property, fairness",
-            values: format!("        // Property\n        ::tokimori::atom({atom}){operators},\n"),
+            values: format!("            // Property\n            ::tokimori::atom({atom}){operators},\n"),
             statements:
-                "    let result = ::tokimori::check_fair_with_options(model, &property, &fairness, options);
+                "    let result = ::tokimori::check_fair_with_options(&model, &property, &fairness, options);
     let verdict = evidence.completed(result);
-    evidence.expect_holds(model, verdict);
+    evidence.expect_holds(&model, verdict);
 "
                 .to_string(),
         })
@@ -335,14 +343,14 @@ fn {test}() {{
         Ok(Check {
             names: "trigger, response, fairness",
             values: format!(
-                "        // Trigger\n        {trigger},\n        // Response\n        {response},\n"
+                "            // Trigger\n            {trigger},\n            // Response\n            {response},\n"
             ),
             statements: format!(
                 "    let result =
-        ::tokimori::check_response_fair_with_options(model, trigger, response, &fairness, options);
+        ::tokimori::check_response_fair_with_options(&model, trigger, response, &fairness, options);
     let report = evidence.completed(result);
-    evidence.expect_holds(model, report.verdict);
-    evidence.expect_trigger(model, report.trigger, \"{expected}\");
+    evidence.expect_holds(&model, report.verdict);
+    evidence.expect_trigger(&model, report.trigger, \"{expected}\");
 "
             ),
         })
@@ -352,11 +360,11 @@ fn {test}() {{
         let atom = self.atom(name)?;
         Ok(Check {
             names: "target",
-            values: format!("        // Target\n        {atom},\n"),
+            values: format!("            // Target\n            {atom},\n"),
             statements:
-                "    let result = ::tokimori::find_state_with_limits(model, target, TOKIMORI_LIMITS);
+                "    let result = ::tokimori::find_state_with_limits(&model, target, TOKIMORI_LIMITS);
     let path = evidence.completed(result);
-    evidence.expect_reachable(model, path);
+    evidence.expect_reachable(&model, path);
 "
                 .to_string(),
         })
@@ -372,14 +380,16 @@ fn {test}() {{
                 Assumption::Strong(name) => ("Strong", self.rust_action(name)?),
             };
             elements.push_str(&format!(
-                "\n            // {}\n            ::tokimori::Fairness::{variant}({expression}),",
+                "\n                // {}\n                ::tokimori::Fairness::{variant}({expression}),",
                 Quoted(id)
             ));
         }
         if !elements.is_empty() {
-            elements.push_str("\n        ");
+            elements.push_str("\n            ");
         }
-        Ok(format!("        // Fairness\n        [{elements}],\n"))
+        Ok(format!(
+            "            // Fairness\n            [{elements}],\n"
+        ))
     }
 
     fn rust_action(&self, name: &'a str) -> Result<&'a str, Diagnostic<'a>> {
@@ -467,7 +477,7 @@ fn options(scope: Scope) -> String {
     };
     let idling = match scope.idling {
         Idling::AsModeled => "",
-        Idling::AtEveryState => "    evidence.expect_idling(model, &fairness, TOKIMORI_LIMITS);\n",
+        Idling::AtEveryState => "    evidence.expect_idling(&model, &fairness, TOKIMORI_LIMITS);\n",
     };
     format!(
         "    let options = ::tokimori::CheckOptions {{
@@ -482,12 +492,22 @@ fn limits(limits: &Limits) -> String {
     format!(
         "/// The limits for each search.
 const TOKIMORI_LIMITS: ::tokimori::Limits = ::tokimori::Limits {{
-    model_states: {:?},
-    automaton_states: {:?},
-    product_states: {:?},
-    product_edges: {:?},
+    model_states: {},
+    automaton_states: {},
+    product_states: {},
+    product_edges: {},
 }};
 ",
-        limits.model_states, limits.automaton_states, limits.product_states, limits.product_edges,
+        limit(limits.model_states),
+        limit(limits.automaton_states),
+        limit(limits.product_states),
+        limit(limits.product_edges),
+    )
+}
+
+fn limit(limit: Option<usize>) -> String {
+    limit.map_or_else(
+        || "::core::option::Option::None".to_string(),
+        |count| format!("::core::option::Option::Some({count})"),
     )
 }

@@ -2,12 +2,27 @@
 pub(super) const RUNTIME: &str = r#"/// Reports each outcome with its evidence. This part is the same in every generated file.
 #[allow(dead_code)]
 mod tokimori_generated {
-    use std::fmt::Debug;
+    // Every name is absolute or imported here, so nothing outside this file can replace it.
+    use ::std::{
+        cmp::PartialEq,
+        fmt::Debug,
+        iter::Iterator,
+        ops::FnOnce,
+        option::Option::{self, None, Some},
+        result::Result::{self, Err},
+        string::String,
+        vec::Vec,
+    };
 
     use ::tokimori::{
         find_state_with_limits, CheckError, FairTrigger, FairVerdict, Fairness, Lasso, Limits,
         Model, Path, ReplayError,
     };
+
+    /// Evaluates the mapped expressions. A `return` in one of them cannot end the test.
+    pub fn mapped<T>(expressions: impl FnOnce() -> T) -> T {
+        expressions()
+    }
 
     pub struct Evidence {
         pub requirements: &'static [&'static str],
@@ -19,16 +34,20 @@ mod tokimori_generated {
 
     impl Evidence {
         fn fail(&self, outcome: &str, execution: &str) -> ! {
-            panic!(
+            ::std::panic!(
                 "{outcome}\n  declaration: {:?} at {:?}, revision {:?}\n  requirements: {:?}\n  \
                  formula: {:?}{execution}",
-                self.declaration, self.location, self.revision, self.requirements, self.formula,
+                self.declaration,
+                self.location,
+                self.revision,
+                self.requirements,
+                self.formula,
             )
         }
 
         /// Separates a search that did not finish from every verdict.
         pub fn completed<T>(&self, result: Result<T, CheckError>) -> T {
-            result.unwrap_or_else(|error| self.fail(&format!("search error: {error:?}"), ""))
+            result.unwrap_or_else(|error| self.fail(&::std::format!("search error: {error:?}"), ""))
         }
 
         pub fn expect_holds<M>(&self, model: &M, verdict: FairVerdict<M::State, M::Action>)
@@ -53,7 +72,7 @@ mod tokimori_generated {
             M::Action: Debug + PartialEq,
         {
             match path {
-                Some(path) => drop(self.path(model, &path)),
+                Some(path) => ::std::mem::drop(self.path(model, &path)),
                 None => self.fail("target unreachable", ""),
             }
         }
@@ -79,7 +98,7 @@ mod tokimori_generated {
                 }
             };
             if found != expected {
-                let outcome = format!("unexpected trigger: {found} instead of {expected}");
+                let outcome = ::std::format!("unexpected trigger: {found} instead of {expected}");
                 self.fail(&outcome, &execution);
             }
         }
@@ -110,7 +129,7 @@ mod tokimori_generated {
             M::State: Debug,
             M::Action: Debug + PartialEq,
         {
-            self.replayed(path.replay(model), "\n  replayed path:", path)
+            self.replayed(path.replay(model), "path:", path)
         }
 
         fn lasso<M>(&self, model: &M, lasso: &Lasso<M::State, M::Action>) -> String
@@ -119,30 +138,31 @@ mod tokimori_generated {
             M::State: Debug,
             M::Action: Debug + PartialEq,
         {
-            let title = format!(
-                "\n  replayed execution, repeating from [{}]:",
-                lasso.loop_start
-            );
-            self.replayed(lasso.replay(model), &title, &lasso.path)
+            let kind = ::std::format!("execution, repeating from [{}]:", lasso.loop_start);
+            self.replayed(lasso.replay(model), &kind, &lasso.path)
         }
 
+        /// Describes evidence that replays. Fails with the same evidence if it does not.
         fn replayed<S: Debug, A: Debug>(
             &self,
             replay: Result<(), ReplayError>,
-            title: &str,
+            kind: &str,
             path: &Path<S, A>,
         ) -> String {
-            let mut text = title.to_string();
+            let mut steps = String::new();
             for (index, state) in path.states.iter().enumerate() {
-                text.push_str(&format!("\n    [{index}] {state:?}"));
+                steps.push_str(&::std::format!("\n    [{index}] {state:?}"));
                 if let Some(step) = path.steps.get(index) {
-                    text.push_str(&format!(" --{step:?}-->"));
+                    steps.push_str(&::std::format!(" --{step:?}-->"));
                 }
             }
             if let Err(error) = replay {
-                self.fail(&format!("evidence does not replay: {error:?}"), &text);
+                self.fail(
+                    &::std::format!("evidence does not replay: {error:?}"),
+                    &::std::format!("\n  returned {kind}{steps}"),
+                );
             }
-            text
+            ::std::format!("\n  replayed {kind}{steps}")
         }
     }
 
