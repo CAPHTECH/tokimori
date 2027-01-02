@@ -1,11 +1,458 @@
-use crate::mapping::{Inventory, Source};
+use std::{
+    collections::{hash_map::Entry, HashMap, HashSet},
+    slice,
+};
+
+use crate::mapping::{
+    self, Assumption, Idling, Inventory, Location, Meaning, Property, Scope, Source,
+};
+use crate::TerminalSemantics;
 
 use super::{QuintError, Selection};
 
+mod declarations;
+mod lexer;
+mod temporal;
+
+use declarations::{Declaration, Kind, Module};
+
+// Quint's verifier lets every state repeat.
+const SCOPE: Scope = Scope {
+    terminal: TerminalSemantics::Stutter,
+    idling: Idling::AtEveryState,
+};
+
+const PARAMETERS: &str = "the definition has parameters";
+const STEPS: &str = "the property observes steps or enabledness";
+const FAIR: &str =
+    "weakFair and strongFair need a separate definition that the property uses as a premise";
+const FORM: &str = "the formula is not one of the supported forms";
+const PREMISE: &str = "a premise is not a temporal definition of this module";
+const PREDICATE: &str =
+    "a predicate is not a val, invariant or observation of this module without parameters";
+const NO_FAIRNESS: &str = "the premise is not weakFair(A, v) or strongFair(A, v)";
+const NO_BRANCH: &str = "the fair action is not a branch of the step action";
+const SUBSCRIPT: &str = "the fairness subscript does not list every state variable exactly once";
+const STEP: &str = "the step is not `any` of distinct named actions of this module";
+const CONSTANT: &str = "the constant has no value in this module";
+const ASSUME: &str = "assumptions about constants are not supported";
+const IMPORT: &str = "imports, exports and instances are not supported";
+
 pub(super) fn read_inventory<'a>(
-    _: Source<'a>,
-    _: &'a str,
-    _: &Selection<'_>,
+    source: Source<'a>,
+    text: &'a str,
+    selection: &Selection<'_>,
 ) -> Result<Inventory<'a>, QuintError> {
-    todo!("Phase B")
+    let tokens = lexer::read_tokens(text)?;
+    let mut modules = declarations::read_modules(text, &tokens, selection.module)?.into_iter();
+    let module = modules.next().ok_or(QuintError::MissingModule)?;
+    if let Some(second) = modules.next() {
+        return Err(QuintError::DuplicateModule {
+            line: second.line,
+            first_line: module.line,
+        });
+    }
+
+    let reader = Reader::new(&module, selection)?;
+    reader.reject_undecided()?;
+    reader.reject_hidden_uses()?;
+    let declarations = module
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| reader.fields[*index] != Some(Field::Excluded))
+        .map(|(index, declaration)| mapping::Declaration {
+            id: id(declaration),
+            requirement_ids: Vec::new(),
+            location: Location {
+                file: source.file,
+                line: declaration.line,
+            },
+            text: declaration.text,
+            meaning: reader.meaning(index),
+        })
+        .collect();
+    Ok(Inventory {
+        sources: vec![source],
+        declarations,
+    })
+}
+
+fn id<'a>(declaration: &Declaration<'_, 'a>) -> &'a str {
+    match (declaration.kind, declaration.name) {
+        (Kind::Assume, _) | (_, None) => declaration.text,
+        (_, Some(name)) => name,
+    }
+}
+
+/// The field of the selection that names a definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Init,
+    Step,
+    Properties,
+    Excluded,
+}
+
+impl Field {
+    fn name(self) -> &'static str {
+        match self {
+            Field::Init => "init",
+            Field::Step => "step",
+            Field::Properties => "properties",
+            Field::Excluded => "excluded",
+        }
+    }
+
+    fn accepts(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Action => matches!(self, Field::Init | Field::Step),
+            Kind::Temporal | Kind::Invariant | Kind::Observation => {
+                matches!(self, Field::Properties | Field::Excluded)
+            }
+            Kind::Val => self == Field::Properties,
+            Kind::Run => self == Field::Excluded,
+            _ => false,
+        }
+    }
+}
+
+/// The declarations of the selected module. The vectors have one entry for each declaration.
+struct Reader<'t, 'a> {
+    declarations: &'t [Declaration<'t, 'a>],
+    indices: HashMap<&'a str, usize>,
+    fields: Vec<Option<Field>>,
+    /// The selected `temporal` definitions that use a `temporal` definition.
+    users: Vec<Vec<&'a str>>,
+    /// `None` if the step is not a list of branches.
+    branches: Option<HashSet<&'a str>>,
+    variables: usize,
+}
+
+impl<'t, 'a> Reader<'t, 'a> {
+    fn new(module: &'t Module<'t, 'a>, selection: &Selection<'_>) -> Result<Self, QuintError> {
+        let declarations = &module.declarations[..];
+        let indices = index_names(declarations)?;
+        let fields = select(module, &indices, selection)?;
+        let mut reader = Self {
+            declarations,
+            indices,
+            fields,
+            users: Vec::new(),
+            branches: None,
+            variables: declarations.iter().filter(|d| d.kind == Kind::Var).count(),
+        };
+        reader.users = reader.find_users();
+        reader.branches = reader.read_branches(selection.step);
+        Ok(reader)
+    }
+
+    fn find(&self, name: &str) -> Option<(usize, &'t Declaration<'t, 'a>)> {
+        let index = *self.indices.get(name)?;
+        Some((index, &self.declarations[index]))
+    }
+
+    fn is_selected(&self, index: usize) -> bool {
+        self.fields[index] == Some(Field::Properties)
+    }
+
+    fn find_users(&self) -> Vec<Vec<&'a str>> {
+        let used: Vec<_> = self
+            .declarations
+            .iter()
+            .map(|declaration| self.used_temporals(declaration))
+            .collect();
+        let mut users = vec![Vec::new(); used.len()];
+        for (index, declaration) in self.declarations.iter().enumerate() {
+            if declaration.kind != Kind::Temporal || !self.is_selected(index) {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut pending = used[index].clone();
+            while let Some(next) = pending.pop() {
+                if seen.insert(next) {
+                    users[next].extend(declaration.name);
+                    pending.extend(&used[next]);
+                }
+            }
+        }
+        users
+    }
+
+    /// The `temporal` definitions in the body of another one, without repetition.
+    fn used_temporals(&self, declaration: &Declaration<'_, '_>) -> Vec<usize> {
+        if declaration.kind != Kind::Temporal {
+            return Vec::new();
+        }
+        let mut used: Vec<_> = declaration
+            .body
+            .iter()
+            .filter_map(|token| self.find(token.text))
+            .filter(|(_, found)| found.kind == Kind::Temporal)
+            .map(|(index, _)| index)
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        used
+    }
+
+    fn read_branches(&self, step: &str) -> Option<HashSet<&'a str>> {
+        let (_, step) = self.find(step)?;
+        let entries = temporal::braced(step.body, "any")?;
+        let mut branches = HashSet::new();
+        for entry in temporal::split(entries, ",") {
+            let [token] = entry else { return None };
+            let (index, action) = self.find(token.text)?;
+            let is_branch = action.kind == Kind::Action
+                && !action.has_parameters
+                && self.fields[index].is_none()
+                && branches.insert(token.text);
+            if !is_branch {
+                return None;
+            }
+        }
+        (!step.has_parameters).then_some(branches)
+    }
+
+    /// Every property and test must be selected, used as a premise or excluded.
+    fn reject_undecided(&self) -> Result<(), QuintError> {
+        for (index, declaration) in self.declarations.iter().enumerate() {
+            let needs_decision = Field::Excluded.accepts(declaration.kind)
+                && self.fields[index].is_none()
+                && self.users[index].is_empty();
+            if let (true, Some(name)) = (needs_decision, declaration.name) {
+                return Err(QuintError::Unselected {
+                    name: name.to_owned(),
+                    line: declaration.line,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn reject_hidden_uses(&self) -> Result<(), QuintError> {
+        for (index, declaration) in self.declarations.iter().enumerate() {
+            if self.fields[index] == Some(Field::Excluded) {
+                continue;
+            }
+            for token in declaration.tokens {
+                let Some((used, found)) = self.find(token.text) else {
+                    continue;
+                };
+                let is_property = declaration.kind == Kind::Temporal
+                    && found.kind == Kind::Temporal
+                    && used != index
+                    && self.is_selected(used);
+                if is_property || self.fields[used] == Some(Field::Excluded) {
+                    return Err(QuintError::ConflictingSelection {
+                        name: token.text.to_owned(),
+                        line: token.line,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn meaning(&self, index: usize) -> Meaning<'a> {
+        let declaration = &self.declarations[index];
+        let reading = match declaration.kind {
+            Kind::Const => Err(CONSTANT),
+            Kind::Assume => Err(ASSUME),
+            Kind::Import => Err(IMPORT),
+            Kind::Var => Ok(fact("variable")),
+            Kind::Type => Ok(fact("type")),
+            Kind::PureVal => Ok(fact("parameter")),
+            // A `run` is always excluded.
+            Kind::Def | Kind::Run => Ok(fact("definition")),
+            Kind::Val if !self.is_selected(index) => Ok(fact("definition")),
+            Kind::Action => self.action(index),
+            _ if declaration.has_parameters => Err(PARAMETERS),
+            Kind::Val | Kind::Invariant => Ok(property(Property::Always(id(declaration)))),
+            Kind::Observation => Ok(property(Property::Reachable(id(declaration)))),
+            Kind::Temporal if self.is_selected(index) => self.property(declaration),
+            Kind::Temporal => self.assumption(index),
+        };
+        reading.unwrap_or_else(|reason| Meaning::Unsupported { reason })
+    }
+
+    fn action(&self, index: usize) -> Result<Meaning<'a>, &'static str> {
+        let action = &self.declarations[index];
+        let field = self.fields[index];
+        if field.is_some() && action.has_parameters {
+            return Err(PARAMETERS);
+        }
+        if field == Some(Field::Step) {
+            return self.branches.as_ref().map(|_| fact("step")).ok_or(STEP);
+        }
+        let is_branch = self
+            .branches
+            .as_ref()
+            .is_some_and(|branches| branches.contains(id(action)));
+        let is_nondeterministic = contains(action, &["nondet", "oneOf", "any"]);
+        Ok(fact(match (field, is_branch, is_nondeterministic) {
+            (Some(_), _, false) => "initial",
+            (Some(_), _, true) => "nondeterministic initial",
+            (None, true, false) => "branch",
+            (None, true, true) => "nondeterministic branch",
+            (None, false, false) => "action",
+            (None, false, true) => "nondeterministic action",
+        }))
+    }
+
+    fn property(&self, declaration: &Declaration<'_, 'a>) -> Result<Meaning<'a>, &'static str> {
+        if contains(declaration, &["next", "orKeep", "mustChange", "enabled"]) {
+            return Err(STEPS);
+        }
+        if contains(declaration, &["weakFair", "strongFair"]) {
+            return Err(FAIR);
+        }
+        let (premises, formula) = temporal::read_property(declaration.body).ok_or(FORM)?;
+        if !premises.iter().all(|premise| self.is_premise(premise)) {
+            return Err(PREMISE);
+        }
+        let is_supported = match &formula {
+            Property::Response { trigger, response } => {
+                self.is_predicate(trigger) && self.is_predicate(response)
+            }
+            Property::Always(predicate)
+            | Property::Never(predicate)
+            | Property::Eventually(predicate)
+            | Property::InfinitelyOften(predicate) => self.is_predicate(predicate),
+            Property::Reachable(_) | Property::Formula { .. } => false,
+        };
+        if is_supported {
+            Ok(property(formula))
+        } else {
+            Err(PREDICATE)
+        }
+    }
+
+    /// A definition cannot be its own premise, and no other selected one can be a premise.
+    fn is_premise(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|(index, declaration)| {
+            declaration.kind == Kind::Temporal && !self.is_selected(index)
+        })
+    }
+
+    fn is_predicate(&self, name: &str) -> bool {
+        self.find(name).is_some_and(|(_, declaration)| {
+            matches!(
+                declaration.kind,
+                Kind::Val | Kind::Invariant | Kind::Observation
+            ) && !declaration.has_parameters
+        })
+    }
+
+    fn assumption(&self, index: usize) -> Result<Meaning<'a>, &'static str> {
+        let (assumption, subscript) =
+            temporal::read_fairness(self.declarations[index].body).ok_or(NO_FAIRNESS)?;
+        let (Assumption::Weak(action) | Assumption::Strong(action) | Assumption::Justice(action)) =
+            assumption;
+        if !self
+            .branches
+            .as_ref()
+            .is_some_and(|branches| branches.contains(action))
+        {
+            return Err(NO_BRANCH);
+        }
+        if !subscript.is_some_and(|names| self.lists_every_variable(&names)) {
+            return Err(SUBSCRIPT);
+        }
+        Ok(Meaning::Assumption {
+            assumption,
+            applies_to: self.users[index].clone(),
+        })
+    }
+
+    fn lists_every_variable(&self, names: &[&str]) -> bool {
+        let mut seen = HashSet::new();
+        names.len() == self.variables
+            && names.iter().all(|name| {
+                seen.insert(*name)
+                    && self
+                        .find(name)
+                        .is_some_and(|(_, declaration)| declaration.kind == Kind::Var)
+            })
+    }
+}
+
+fn index_names<'a>(
+    declarations: &[Declaration<'_, 'a>],
+) -> Result<HashMap<&'a str, usize>, QuintError> {
+    let mut indices = HashMap::new();
+    for (index, declaration) in declarations.iter().enumerate() {
+        let Some(name) = declaration.name else {
+            continue;
+        };
+        match indices.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(index);
+            }
+            Entry::Occupied(entry) => {
+                return Err(QuintError::DuplicateDefinition {
+                    line: declaration.line,
+                    first_line: declarations[*entry.get()].line,
+                });
+            }
+        }
+    }
+    Ok(indices)
+}
+
+fn select(
+    module: &Module<'_, '_>,
+    indices: &HashMap<&str, usize>,
+    selection: &Selection<'_>,
+) -> Result<Vec<Option<Field>>, QuintError> {
+    let mut fields = vec![None; module.declarations.len()];
+    for (field, names) in [
+        (Field::Init, slice::from_ref(&selection.init)),
+        (Field::Step, slice::from_ref(&selection.step)),
+        (Field::Properties, selection.properties),
+        (Field::Excluded, selection.excluded),
+    ] {
+        for &name in names {
+            let Some(&index) = indices.get(name) else {
+                return Err(QuintError::MissingDefinition {
+                    field: field.name(),
+                    name: name.to_owned(),
+                    line: module.line,
+                });
+            };
+            let declaration = &module.declarations[index];
+            if !field.accepts(declaration.kind) {
+                return Err(QuintError::WrongQualifier {
+                    field: field.name(),
+                    name: name.to_owned(),
+                    line: declaration.line,
+                });
+            }
+            if fields[index].replace(field).is_some() {
+                return Err(QuintError::ConflictingSelection {
+                    name: name.to_owned(),
+                    line: declaration.line,
+                });
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn contains(declaration: &Declaration<'_, '_>, words: &[&str]) -> bool {
+    declaration
+        .body
+        .iter()
+        .any(|token| words.contains(&token.text))
+}
+
+fn fact(role: &str) -> Meaning<'_> {
+    Meaning::Fact { role }
+}
+
+fn property(property: Property<'_>) -> Meaning<'_> {
+    Meaning::Property {
+        property,
+        scope: SCOPE,
+    }
 }
