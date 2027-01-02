@@ -1,13 +1,13 @@
 //! Reads `examples/quint/delivery.qnt`, validates its mapping and checks the mapped properties.
 //!
 //! Run it with `cargo run --example quint --features quint`. No Quint installation is needed.
-//! `tools/check_quint.py` compares the printed verdicts with Quint's model checkers.
+//! `tools/check_quint.py` compares the printed states and verdicts with Quint's model checkers.
 
 use tokimori::mapping::{validate, Meaning, Property};
 use tokimori::quint::read_inventory;
 use tokimori::{
     atom, check_fair_with_options, find_state, CheckOptions, FairVerdict, Fairness, Formula, Lasso,
-    Step,
+    Model, Step,
 };
 
 #[path = "quint/review.rs"]
@@ -54,6 +54,18 @@ fn main() {
         SOURCE.file
     );
 
+    let states = review::reachable();
+    let mut transitions = 0;
+    for state in &states {
+        println!("state: {:?} {}", state.phase, state.logged);
+        let successors = DeliveryModel.successors(state);
+        transitions += successors
+            .iter()
+            .filter(|(action, _)| *action != Action::Idle)
+            .count();
+    }
+    println!("transitions: {transitions} without Idle");
+
     for declaration in &inventory.declarations {
         let Meaning::Property { property, .. } = &declaration.meaning else {
             continue;
@@ -67,25 +79,27 @@ fn main() {
             println!("verdict: {id} reachable");
             continue;
         }
-        let verdict = match id {
-            "loggedInRange" => check(atom(Atom::LoggedInRange).globally(), &[]),
-            "neverRetried" => check(atom(Atom::NeverRetried).globally(), &[]),
-            "deliveredWhenStrong" => check(atom(Atom::Delivered).eventually(), STRONG),
-            "deliveredWhenWeak" => check(atom(Atom::Delivered).eventually(), WEAK),
-            "pendingIsDelivered" => check(
+        let (formula, fairness) = match id {
+            "loggedInRange" => (atom(Atom::LoggedInRange).globally(), &[][..]),
+            "neverRetried" => (atom(Atom::NeverRetried).globally(), &[][..]),
+            "deliveredWhenStrong" => (atom(Atom::Delivered).eventually(), STRONG),
+            "deliveredWhenWeak" => (atom(Atom::Delivered).eventually(), WEAK),
+            "pendingIsDelivered" => (
                 atom(Atom::Pending)
                     .implies(atom(Atom::Delivered).eventually())
                     .globally(),
                 STRONG,
             ),
-            "staysDelivered" => check(atom(Atom::Delivered).eventually().globally(), STRONG),
-            "deliveredWithoutResume" => check(atom(Atom::Delivered).eventually(), WITHOUT_RESUME),
+            "staysDelivered" => (atom(Atom::Delivered).eventually().globally(), STRONG),
+            "deliveredWithoutResume" => (atom(Atom::Delivered).eventually(), WITHOUT_RESUME),
             _ => panic!("{id} has no test"),
         };
-        match verdict {
+        match check(formula, fairness) {
             FairVerdict::Holds => println!("verdict: {id} holds"),
             FairVerdict::Violated(lasso) => {
                 replay(&lasso);
+                assert!(review::violates(&lasso, property), "{id}: wrong witness");
+                assert!(review::is_fair(&lasso, fairness), "{id}: unfair witness");
                 let actions = &lasso.path.steps[lasso.loop_start..];
                 println!("verdict: {id} violated");
                 println!("replayed: {id} repeats {actions:?}");

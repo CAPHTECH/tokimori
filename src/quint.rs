@@ -28,9 +28,10 @@
 //! };
 //! let inventory = read_inventory(source, text, &selection).unwrap();
 //!
-//! let [.., light, step, fair, property] = &inventory.declarations[..] else { panic!() };
+//! let [.., light, step, selected, fair, property] = &inventory.declarations[..] else { panic!() };
 //! assert_eq!(light.meaning, Meaning::Fact { role: "branch" });
 //! assert_eq!((step.id, step.location.line), ("step", 6));
+//! assert_eq!((selected.id, selected.text), ("$step", "step"));
 //! assert_eq!(
 //!     fair.meaning,
 //!     Meaning::Assumption {
@@ -50,7 +51,7 @@ mod adapter;
 /// The names that select what to read from a Quint source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selection<'a> {
-    /// The module, as in `quint verify --main`.
+    /// The module, as in `quint verify --main`. Write a qualified name as `A::B` without spaces.
     pub module: &'a str,
     /// The initial action, as in `quint verify --init`.
     pub init: &'a str,
@@ -59,7 +60,7 @@ pub struct Selection<'a> {
     /// The `temporal`, `invariant`, `observation` and `val` definitions to check.
     ///
     /// A `val` or an `invariant` must hold in every state. An `observation` must hold in some
-    /// reachable state.
+    /// reachable state. A `val` needs the type annotation `: bool`.
     pub properties: &'a [&'a str],
     /// The `temporal`, `invariant`, `observation` and `run` definitions to leave out.
     ///
@@ -108,12 +109,18 @@ pub enum QuintError {
 /// empty, because Quint has no syntax for them. Every string borrows from `source` or `text`, or
 /// is a fixed role or reason.
 ///
+/// The facts `$init` and `$step` follow the selected actions. Their text is the selected name, so
+/// that a changed selection needs another review.
+///
 /// Properties and premises get the meanings in the
 /// [grammar](https://github.com/CAPHTECH/tokimori/blob/main/docs/quint.md#supported-source).
 /// Variables, parameters, types, predicates and actions become facts for review. The function
 /// does not interpret their bodies. A declaration without a supported meaning becomes
 /// [`Meaning::Unsupported`](crate::mapping::Meaning::Unsupported). Only definitions listed in
 /// [`Selection::excluded`] are left out.
+///
+/// The running time is linear in the source text and the returned inventory. An inventory lists
+/// each pair of an assumption and a property it applies to.
 ///
 /// # Errors
 ///

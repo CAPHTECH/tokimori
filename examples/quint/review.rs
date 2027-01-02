@@ -6,7 +6,7 @@
 
 use tokimori::mapping::*;
 use tokimori::quint::Selection;
-use tokimori::{Fairness, Model, TerminalSemantics};
+use tokimori::{Fairness, Lasso, Model, Step, TerminalSemantics};
 
 pub const SPECIFICATION: &str = include_str!("delivery.qnt");
 pub const SOURCE: Source<'static> = Source {
@@ -124,6 +124,67 @@ impl Model for DeliveryModel {
             Atom::NeverRetried => state.logged == 0,
         }
     }
+}
+
+/// Every state that the model reaches, in the order of a breadth-first search.
+pub fn reachable() -> Vec<Delivery> {
+    let mut states = DeliveryModel.initial();
+    let mut next = 0;
+    while let Some(state) = states.get(next).cloned() {
+        for (_, target) in DeliveryModel.successors(&state) {
+            if !states.contains(&target) {
+                states.push(target);
+            }
+        }
+        next += 1;
+    }
+    states
+}
+
+/// The atom for a source predicate, as in the mapping.
+fn atom_of(predicate: &str) -> Atom {
+    match predicate {
+        "pending" => Atom::Pending,
+        "delivered" => Atom::Delivered,
+        "retrying" => Atom::Retrying,
+        "loggedInRange" => Atom::LoggedInRange,
+        "neverRetried" => Atom::NeverRetried,
+        _ => panic!("{predicate} has no atom"),
+    }
+}
+
+/// Whether the execution violates the property. Reads the states without the checker.
+pub fn violates(lasso: &Lasso<Delivery, Action>, property: &Property<'_>) -> bool {
+    let holds = |state: &Delivery, predicate: &str| DeliveryModel.holds(state, &atom_of(predicate));
+    let states = &lasso.path.states[..];
+    let cycle = &states[lasso.loop_start..];
+    match *property {
+        Property::Always(p) => states.iter().any(|state| !holds(state, p)),
+        Property::Never(p) => states.iter().any(|state| holds(state, p)),
+        Property::Eventually(p) => !states.iter().any(|state| holds(state, p)),
+        Property::InfinitelyOften(p) => !cycle.iter().any(|state| holds(state, p)),
+        Property::Response { trigger, response } => {
+            !cycle.iter().any(|state| holds(state, response))
+                && (0..states.len()).any(|index| {
+                    holds(&states[index], trigger)
+                        && !states[index..].iter().any(|state| holds(state, response))
+                })
+        }
+        Property::Reachable(_) | Property::Formula { .. } => panic!("no execution violates it"),
+    }
+}
+
+/// Whether the execution satisfies every assumption. Reads the cycle without the checker.
+pub fn is_fair(lasso: &Lasso<Delivery, Action>, fairness: &[Fairness<Atom, Action>]) -> bool {
+    let cycle = lasso.loop_start..lasso.path.steps.len();
+    let takes = |action| lasso.path.steps[cycle.clone()].contains(&Step::Action(action));
+    let enables = |state: &Delivery, action| state.clone().apply(action);
+    let states = &lasso.path.states[cycle.clone()];
+    fairness.iter().all(|assumption| match *assumption {
+        Fairness::Weak(action) => takes(action) || !states.iter().all(|s| enables(s, action)),
+        Fairness::Strong(action) => takes(action) || !states.iter().any(|s| enables(s, action)),
+        Fairness::Justice(atom) => states.iter().any(|s| DeliveryModel.holds(s, &atom)),
+    })
 }
 
 /// `completeStrong` and `resumeWeak`.
@@ -255,7 +316,7 @@ pub fn mapping() -> Mapping<'static> {
                 vec!["completeStrong"],
             ),
             test(
-                reviewed("neverRetried", 15, "val neverRetried = logged == 0"),
+                reviewed("neverRetried", 15, "val neverRetried: bool = logged == 0"),
                 "REQ-NO-RETRY",
                 "neverRetried",
                 Property::Always("neverRetried"),
@@ -328,6 +389,11 @@ pub fn mapping() -> Mapping<'static> {
                 reviewed("step", 40, "action step = any {\n    complete,\n    retry,\n    resume,\n  }"),
                 "DeliveryModel::successors offers these three actions and Idle",
             ),
+            fact(
+                reviewed("$init", 17, "init"),
+                "DeliveryModel::initial returns only Delivery::new",
+            ),
+            fact(reviewed("$step", 40, "step"), "DeliveryModel::successors"),
         ],
     }
 }

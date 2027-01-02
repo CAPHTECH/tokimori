@@ -12,7 +12,7 @@ module delivery {
 
   val pending = phase == "Pending"
   val delivered = phase == "Delivered"
-  val neverRetried = logged == 0
+  val neverRetried: bool = logged == 0
 
   action init = all {
     phase' = "Pending",

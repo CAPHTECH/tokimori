@@ -1,4 +1,4 @@
-"""Compare the verdicts of the Quint example with Quint's own tools.
+"""Compare the states and verdicts of the Quint example with Quint's own tools.
 
 Pass the quint executable with --quint or the QUINT environment variable. `quint verify` needs
 Java on PATH and downloads Apalache into QUINT_HOME on first use. The Apalache archive also
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "examples" / "quint" / "delivery.qnt"
 QUINT_VERSION = "0.35.1"
 MAX_STEPS = 6
+SIMULATED_STEPS = 8
 STATES = 5
 TIMEOUT = 600
 # The kind selects the command line option. Every property in the example's output needs a case.
@@ -70,7 +71,7 @@ def outcome(context, code, output):
     return OUTCOMES[code, markers[0]]
 
 
-def rust_verdicts(directory):
+def rust_results(directory):
     command = ["cargo", "run", "--quiet", "--locked", "--manifest-path", str(ROOT / "Cargo.toml"),
                "--features", "quint", "--example", "quint"]
     code, output = run_command(directory, command)
@@ -83,7 +84,11 @@ def rust_verdicts(directory):
     replayed = set(re.findall(r"^replayed: (\w+) ", output, re.M))
     require(replayed == {name for name, verdict in verdicts.items() if verdict == "violated"},
             "example", "a violation has no replayed witness")
-    return verdicts
+    states = re.findall(r"^state: (\w+) (\d+)$", output, re.M)
+    require(len(states) == len(set(states)) == STATES, "example", f"expected {STATES} states: {states}")
+    transitions = re.findall(r"^transitions: (\d+) without Idle$", output, re.M)
+    require(len(transitions) == 1, "example", "no transition count")
+    return verdicts, states, int(transitions[0])
 
 
 def verify(directory, quint, name, backend):
@@ -104,6 +109,38 @@ def verify(directory, quint, name, backend):
     return verdict
 
 
+def compare_states(directory, quint, states, transitions):
+    """Compare the reachable states. TLC stays within the Rust states and finds as many."""
+    members = ", ".join(f'("{phase}", {logged})' for phase, logged in states)
+    code, output = run_command(directory, [
+        quint, "verify", str(SPEC), "--main", "delivery", "--backend", "tlc",
+        "--invariant", f"(phase, logged).in(Set({members}))",
+    ])
+    require(outcome("states", code, output) == "holds", "states", "TLC reaches a state that Rust does not")
+    explored = re.search(
+        r"(\d+) states generated, (\d+) distinct states found, 0 states left on queue", output
+    )
+    # TLC generates the initial state and the target of each transition.
+    require(explored and explored.groups() == (str(1 + transitions), str(len(states))), "states",
+            f"expected {len(states)} states and {transitions} transitions\n{output[-2000:]}")
+    print(f"exhaustive: the same {len(states)} states and {transitions} transitions in TLC and Tokimori")
+
+
+def simulate(directory, quint):
+    code, output = run_command(directory, [
+        quint, "run", str(SPEC), "--main", "delivery", "--backend", "typescript", "--max-samples", "1",
+        "--max-steps", str(SIMULATED_STEPS), "--seed", "1", "--invariants", "loggedInRange",
+    ])
+    actual = outcome("simulation", code, output)
+    require(actual == "holds", "simulation", f"loggedInRange is {actual}")
+    # Without observations, an initial action that is never enabled yields [ok] and length 0.
+    length = re.search(r"^Trace length statistics: max=(\d+), min=(\d+)", output, re.M)
+    require(length and length[1] == length[2] and int(length[1]) > 0, "simulation",
+            f"expected one nonempty run\n{output[-2000:]}")
+    print(f"simulated: loggedInRange holds in the {length[1]} states of one run with a limit of "
+          f"{SIMULATED_STEPS} steps and seed 1. Other runs are open")
+
+
 def check(directory, quint):
     code, output = run_command(directory, [quint, "--version"])
     require(code == 0 and output.strip() == QUINT_VERSION, quint,
@@ -111,7 +148,8 @@ def check(directory, quint):
     code, output = run_command(directory, [quint, "typecheck", str(SPEC)])
     require(code == 0, "typecheck", output[-2000:])
 
-    rust = rust_verdicts(directory)
+    rust, states, transitions = rust_results(directory)
+    compare_states(directory, quint, states, transitions)
     for name, (_, expected) in CASES.items():
         require(rust[name] == expected, name, f"expected {expected}, Tokimori got {rust[name]}")
         actual = verify(directory, quint, name, "tlc")
@@ -123,13 +161,7 @@ def check(directory, quint):
             actual = verify(directory, quint, name, "apalache")
             require(actual == expected, name, f"Tokimori got {expected}, Apalache got {actual}")
             print(f"bounded: {name} {actual} in Apalache within {MAX_STEPS} steps")
-    code, output = run_command(directory, [
-        quint, "run", str(SPEC), "--main", "delivery", "--backend", "typescript",
-        "--max-samples", "1", "--max-steps", "8", "--seed", "1", "--invariants", "loggedInRange",
-    ])
-    actual = outcome("simulation", code, output)
-    require(actual == "holds", "simulation", f"loggedInRange is {actual}")
-    print("simulated: loggedInRange holds on one run of 8 steps with seed 1. Other runs are open")
+    simulate(directory, quint)
 
 
 def main():

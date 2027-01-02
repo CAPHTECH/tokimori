@@ -7,8 +7,8 @@
 use tokimori::mapping::{Category::*, *};
 use tokimori::quint::{read_inventory, QuintError, Selection};
 use tokimori::{
-    atom, check_fair_with_options, find_state, CheckOptions, FairVerdict, Fairness, Formula, Step,
-    TerminalSemantics,
+    atom, check_fair_with_options, find_state, CheckOptions, FairVerdict, Fairness, Formula, Lasso,
+    Model, Path, Step, TerminalSemantics,
 };
 
 #[path = "../examples/quint/review.rs"]
@@ -66,10 +66,12 @@ fn delivery_source_has_the_reviewed_inventory() {
         ("delivered", fact("definition")),
         ("neverRetried", property(Property::Always("neverRetried"))),
         ("init", fact("initial")),
+        ("$init", fact("selected initial action")),
         ("complete", fact("branch")),
         ("retry", fact("branch")),
         ("resume", fact("branch")),
         ("step", fact("step")),
+        ("$step", fact("selected step action")),
         ("loggedInRange", property(Property::Always("loggedInRange"))),
         ("retrying", property(Property::Reachable("retrying"))),
         (
@@ -219,6 +221,94 @@ fn delivery_verdicts_agree_with_the_recorded_tlc_results() {
     assert!(matches!(never, FairVerdict::Violated(_)));
     let path = find_state(&DeliveryModel, Atom::Retrying).unwrap().unwrap();
     path.replay(&DeliveryModel).unwrap();
+}
+
+/// The transitions of `delivery.qnt`, written by hand from its actions. `check_quint.py` confirms
+/// with TLC that these five states are the reachable ones.
+#[test]
+fn the_model_has_exactly_the_transitions_of_the_source() {
+    use review::Phase::{self, *};
+    use Action::*;
+    let transitions = [
+        ((Pending, 0), Complete, (Delivered, 0)),
+        ((Pending, 0), Retry, (Retrying, 1)),
+        ((Retrying, 1), Resume, (Pending, 1)),
+        ((Pending, 1), Complete, (Delivered, 1)),
+        ((Pending, 1), Retry, (Retrying, 1)),
+    ];
+    let state = |(phase, logged): (Phase, u8)| Delivery { phase, logged };
+    assert_eq!(DeliveryModel.initial(), [state((Pending, 0))]);
+
+    let reachable = review::reachable();
+    let expected = [
+        (Pending, 0),
+        (Delivered, 0),
+        (Retrying, 1),
+        (Pending, 1),
+        (Delivered, 1),
+    ];
+    assert_eq!(reachable.len(), expected.len());
+    for source in expected {
+        assert!(reachable.contains(&state(source)), "{source:?}");
+        let mut steps: Vec<_> = transitions
+            .iter()
+            .filter(|(from, _, _)| *from == source)
+            .map(|(_, action, to)| (*action, state(*to)))
+            .collect();
+        steps.push((Idle, state(source)));
+        assert_eq!(
+            DeliveryModel.successors(&state(source)),
+            steps,
+            "{source:?}"
+        );
+    }
+
+    // Completing after a retry keeps the count, as in `logged' = logged`.
+    let mut implementation = Delivery::new();
+    for action in [Retry, Resume, Complete] {
+        assert!(implementation.apply(action), "{action:?}");
+    }
+    assert_eq!(implementation, state((Delivered, 1)));
+}
+
+#[test]
+fn every_witness_violates_its_property_and_is_fair() {
+    use review::{is_fair, violates, STRONG, WEAK, WITHOUT_RESUME};
+    let delivered = Property::Eventually("delivered");
+    for (formula, property, fairness) in [
+        (
+            atom(Atom::NeverRetried).globally(),
+            Property::Always("neverRetried"),
+            &[][..],
+        ),
+        (atom(Atom::Delivered).eventually(), delivered.clone(), WEAK),
+        (
+            atom(Atom::Delivered).eventually(),
+            delivered.clone(),
+            WITHOUT_RESUME,
+        ),
+    ] {
+        let FairVerdict::Violated(lasso) = check(formula, fairness) else {
+            panic!("{property:?} is violated");
+        };
+        lasso.replay(&DeliveryModel).unwrap();
+        assert!(violates(&lasso, &property), "{property:?}");
+        assert!(is_fair(&lasso, fairness), "{property:?}");
+    }
+
+    // An execution can replay without violating a property or satisfying an assumption.
+    let idle = Lasso {
+        path: Path {
+            states: vec![Delivery::new(), Delivery::new()],
+            steps: vec![Step::Action(Action::Idle)],
+        },
+        loop_start: 0,
+    };
+    idle.replay(&DeliveryModel).unwrap();
+    assert!(!violates(&idle, &Property::Always("neverRetried")));
+    assert!(violates(&idle, &delivered));
+    assert!(!is_fair(&idle, WEAK));
+    assert!(!is_fair(&idle, STRONG));
 }
 
 #[test]
@@ -463,6 +553,99 @@ fn a_premise_that_is_no_exact_fairness_assumption_is_unsupported() {
     }
 }
 
+#[test]
+fn a_property_that_depends_on_enabledness_is_unsupported() {
+    // Quint accepts `enabled` in each of these definitions. It rejects `next`, `mustChange` and
+    // the temporal operators there.
+    for (definitions, name) in [
+        (
+            "def en = enabled(a) val p: bool = en temporal t = always(p)",
+            "t",
+        ),
+        ("val p = (x' = 2).enabled() temporal t = eventually(p)", "t"),
+        (
+            "def en(i) = i > 0 and enabled(a) def e = en(1) val p = e \
+             temporal t = always(q implies eventually(p))",
+            "t",
+        ),
+        (
+            "def ap(f) = f(a) val p = ap(enabled) temporal t = p leadsTo q",
+            "t",
+        ),
+        (
+            "invariant p = enabled(a) temporal t = fair implies always(not(p))",
+            "t",
+        ),
+        ("invariant p = enabled(a)", "p"),
+        ("def en = enabled(a) invariant p = not(en)", "p"),
+        ("def en = enabled(a) observation p = en", "p"),
+        ("def en = enabled(a) val p: bool = en", "p"),
+    ] {
+        let text = format!(
+            "module m {{ var x: int action init = x' = 0 action a = x' = 1 action step = any {{ a }}
+  val q = x > 0
+  temporal fair = weakFair(a, x)
+  {definitions} }}"
+        );
+        let mut properties = vec![name];
+        if name == "t" && definitions.starts_with("invariant") {
+            properties.push("p");
+        }
+        let excluded: &[&str] = if definitions.contains("fair") {
+            &[]
+        } else {
+            &["fair"]
+        };
+        let inventory = read(&text, &properties, excluded).unwrap();
+        for name in properties {
+            is_unsupported(&inventory, name, STEPS);
+        }
+        assert_eq!(
+            *meaning(&inventory, "q"),
+            Meaning::Fact { role: "definition" }
+        );
+    }
+
+    // A definition that the property does not use has no effect on it.
+    with_property("always(p)", |inventory| {
+        assert!(matches!(meaning(inventory, "t"), Meaning::Property { .. }));
+    });
+    let text =
+        format!("{PRELUDE}  def en = enabled(a)\n  temporal t = fa implies eventually(p)\n}}\n");
+    let inventory = read(&text, &["t"], &["fb"]).unwrap();
+    assert!(matches!(meaning(&inventory, "t"), Meaning::Property { .. }));
+}
+
+#[test]
+fn a_selected_val_needs_a_boolean_annotation() {
+    const NO_ANNOTATION: &str = "the selected val has no `: bool` annotation";
+    for (definition, reason) in [
+        ("val p: bool = x > 0", None),
+        ("val p(): bool = x > 0", None),
+        // Quint accepts `x` here, and then stops when it evaluates the invariant.
+        ("val p = x", Some(NO_ANNOTATION)),
+        ("val p = x > 0", Some(NO_ANNOTATION)),
+        ("val p: int = x", Some(NO_ANNOTATION)),
+        ("type B = bool val p: B = x > 0", Some(NO_ANNOTATION)),
+    ] {
+        let text = format!(
+            "module m {{ var x: int action init = x' = 0 action a = x' = 1 action step = any {{ a }}
+  {definition} }}"
+        );
+        let inventory = read(&text, &["p"], &[]).unwrap();
+        match reason {
+            Some(reason) => is_unsupported(&inventory, "p", reason),
+            None => assert!(matches!(
+                meaning(&inventory, "p"),
+                Meaning::Property {
+                    property: Property::Always("p"),
+                    ..
+                }
+            )),
+        }
+    }
+}
+
 // Actions, facts and source structure
 
 #[test]
@@ -473,7 +656,7 @@ fn actions_and_definitions_become_facts_with_their_role() {
   pure val LIMIT = 3
   pure def double(i) = i * 2
   def above(i) = x > i
-  action init = { nondet i = Set(0, 1).oneOf() x' = i }
+  action init: bool = { nondet i = Set(0, 1).oneOf() x' = i }
   action choose = { nondet i = 1.to(LIMIT).oneOf() x' = i }
   action helper = x' = double(x)
   action either = any { helper, x' = x }
@@ -499,16 +682,66 @@ fn actions_and_definitions_become_facts_with_their_role() {
             ("double", "definition"),
             ("above", "definition"),
             ("init", "nondeterministic initial"),
+            ("$init", "selected initial action"),
             ("choose", "nondeterministic branch"),
             ("helper", "action"),
             ("either", "nondeterministic branch"),
             ("keep", "branch"),
             ("step", "step"),
+            ("$step", "selected step action"),
             ("small", "-"),
         ]
     );
     // An unchanged variable stays visible in the text under review.
-    assert_eq!(inventory.declarations[9].text, "action keep = x' = x");
+    assert_eq!(inventory.declarations[10].text, "action keep = x' = x");
+}
+
+#[test]
+fn an_initial_action_without_an_established_boolean_type_is_unsupported() {
+    const INIT: &str = "the initial action needs a `: bool` annotation or a body that is an assignment, `all` or `any`";
+    // The simulator of Quint 0.35.1 starts from each initial action in the first group.
+    for (init, reason) in [
+        ("init = x' = 0", None),
+        ("init() = x' = 0", None),
+        ("init = all { x' = 0 }", None),
+        ("init = any { x' = 0, zero, }", None),
+        ("init = ({ (all { x' = 0 }) })", None),
+        ("init: bool = zero", None),
+        ("init: bool = make(0)", None),
+        ("init: bool = { nondet i = Set(0).oneOf() x' = i }", None),
+        ("init: bool = if (true) zero else x' = 1", None),
+        // Quint typechecks these, and the simulator finds no Boolean value.
+        ("init = i => x' = i", Some(INIT)),
+        ("init = (i => x' = i)", Some(INIT)),
+        ("init = { i => all { x' = i } }", Some(INIT)),
+        ("init = i => all { x' = i }", Some(INIT)),
+        ("init = { i => val u = 1 x' = i }", Some(INIT)),
+        ("init = make", Some(INIT)),
+        ("init = { (make) }", Some(INIT)),
+        ("init = { action q(i) = x' = i  q }", Some(INIT)),
+        ("init = { val u = 1 make }", Some(INIT)),
+        ("init: int => bool = i => x' = i", Some(INIT)),
+        ("init = 5", Some(INIT)),
+        // These are closed, but their form does not show it.
+        ("init = zero", Some(INIT)),
+        ("init = make(0)", Some(INIT)),
+        ("init = { nondet i = Set(0).oneOf() x' = i }", Some(INIT)),
+        ("init(i) = x' = i", Some(PARAMETERS)),
+        ("init(i: int): bool = x' = i", Some(PARAMETERS)),
+    ] {
+        let text = format!(
+            "module m {{ var x: int action make(i) = x' = i action zero = x' = 0
+  action {init} action a = x' = 1 action step = any {{ a }} invariant ok = x >= 0 }}"
+        );
+        let inventory = read(&text, &["ok"], &[]).unwrap();
+        match reason {
+            Some(reason) => is_unsupported(&inventory, "init", reason),
+            None => assert!(
+                matches!(meaning(&inventory, "init"), Meaning::Fact { role } if role.ends_with("initial")),
+                "{init}"
+            ),
+        }
+    }
 }
 
 #[test]
@@ -571,7 +804,7 @@ module m {
     ] {
         is_unsupported(&inventory, id, reason);
     }
-    assert_eq!(inventory.declarations.len(), 8);
+    assert_eq!(inventory.declarations.len(), 10);
     assert!(inventory.declarations.iter().all(|d| d.id != "z"));
 }
 
@@ -607,11 +840,13 @@ module m { // val fake = 1\r
             (5, "val invariant = x == 0"),
             (6, "val r = { val u = x  u > 0 }"),
             (8, "action init = all { x' = 0, y' = \"\" }"),
+            (8, "init"),
             (
                 9,
                 "action a = if (x > 0) all { x' = 0, y' = y }\r\n    else all { x' = 1, /* keep */ y' = y }"
             ),
             (11, "action step = any { a, }"),
+            (11, "step"),
             (12, "invariant ok: bool = invariant or r"),
         ]
     );
@@ -678,7 +913,10 @@ const SMALL: &str = "module m {
 fn every_obligation_is_selected_used_or_excluded() {
     let inventory = read(SMALL, &["t"], &["r", "o", "i"]).unwrap();
     let ids: Vec<_> = inventory.declarations.iter().map(|d| d.id).collect();
-    assert_eq!(ids, ["x", "init", "a", "step", "p", "f", "t"]);
+    assert_eq!(
+        ids,
+        ["x", "init", "$init", "a", "step", "$step", "p", "f", "t"]
+    );
 
     for (properties, excluded, name, line) in [
         (&["t"][..], &["o", "r"][..], "i", 7),
@@ -693,6 +931,164 @@ fn every_obligation_is_selected_used_or_excluded() {
                 name: name.to_owned(),
                 line
             })
+        );
+    }
+}
+
+#[test]
+fn a_changed_selection_needs_another_review() {
+    // `zero` holds with `init` and `step`, and fails with either of the other actions.
+    let text = "module m {
+  var x: int
+  action init = x' = 0
+  action other = x' = 1
+  action keep = x' = x
+  action step = any { keep }
+  action more = any { keep, grow }
+  action grow = x' = 1
+  invariant zero = x == 0
+}";
+    let select = |init, step| Selection {
+        module: "m",
+        init,
+        step,
+        properties: &["zero"],
+        excluded: &[],
+    };
+    let reviewed = read_inventory(FILE, text, &select("init", "step")).unwrap();
+    let mapping = facts_and_invariant(&reviewed, "zero");
+    assert_eq!(rows(&reviewed, &mapping), []);
+    for (selection, id) in [
+        (select("other", "step"), "$init"),
+        (select("init", "more"), "$step"),
+    ] {
+        let changed = read_inventory(FILE, text, &selection).unwrap();
+        assert_eq!(
+            rows(&changed, &mapping),
+            [(Stale, Subject::Declaration, Some(id), None)]
+        );
+    }
+}
+
+/// Binds every fact of an inventory and its only property, as a reviewer would at that time.
+fn facts_and_invariant<'a>(inventory: &Inventory<'a>, invariant: &'a str) -> Mapping<'a> {
+    let reviewed = |d: &Declaration<'a>| Reviewed {
+        id: d.id,
+        location: d.location,
+        text: d.text,
+    };
+    let (properties, facts): (Vec<_>, Vec<_>) = inventory
+        .declarations
+        .iter()
+        .partition(|d| d.id == invariant);
+    Mapping {
+        model: "M",
+        sources: inventory.sources.clone(),
+        predicates: vec![PredicateMapping {
+            predicate: invariant,
+            atom: "Atom::Zero",
+            observation: "x",
+        }],
+        tests: properties
+            .into_iter()
+            .map(|d| TestBinding {
+                declaration: reviewed(d),
+                requirement_ids: vec!["REQ"],
+                test: "zero",
+                property: Property::Always(invariant),
+                formula: "G Zero",
+                scope: SCOPE,
+                assumptions: vec![],
+            })
+            .collect(),
+        facts: facts
+            .into_iter()
+            .map(|d| FactBinding {
+                declaration: reviewed(d),
+                correspondence: "M",
+            })
+            .collect(),
+        ..Mapping::default()
+    }
+}
+
+#[test]
+fn module_names_are_compared_without_comments_and_spaces() {
+    let body = "{ var x: int action init = x' = 0 action a = x' = 1 action step = any { a }
+  invariant t = x >= 0 }\n";
+    let select = |module| Selection {
+        module,
+        init: "init",
+        step: "step",
+        properties: &["t"],
+        excluded: &[],
+    };
+    for name in ["A::B", "A /* comment */ :: B", "A ::\n B"] {
+        let text = format!("module A {body}module {name} {body}module A::C {body}");
+        let inventory = read_inventory(FILE, &text, &select("A::B")).unwrap();
+        assert_eq!(
+            inventory.declarations[0].location.line,
+            2 + name.matches('\n').count() + 1
+        );
+        assert_eq!(
+            read_inventory(FILE, &text, &select("B")),
+            Err(QuintError::MissingModule)
+        );
+        // The comparison also finds a repetition that is written in another way.
+        let twice = format!("{text}module A::B {body}");
+        assert!(matches!(
+            read_inventory(FILE, &twice, &select("A::B")),
+            Err(QuintError::DuplicateModule { .. })
+        ));
+    }
+}
+
+#[test]
+fn documented_corners_of_the_source_structure() {
+    let module = |before: &str, step: &str| {
+        format!("{before} invariant t = x >= 0 var x: int action init = x' = 0 action a() = x' = 1 action step = {step} }}\n")
+    };
+    // A star ends an import, so `invariant` begins the next declaration.
+    let text = module("module k { val z = 1 } module m { import k.*", "any { a }");
+    let inventory = read(&text, &["t"], &[]).unwrap();
+    assert!(inventory.declarations.iter().any(|d| d.id == "import k.*"));
+    // The name of an `assume` is a definition.
+    let text = module("module m { assume t = true", "any { a }");
+    assert_eq!(
+        read(&text, &["t"], &[]),
+        Err(QuintError::DuplicateDefinition {
+            line: 1,
+            first_line: 1
+        })
+    );
+    // An empty parameter list is no list, and the step has no redundant parentheses.
+    for (step, reason) in [
+        ("any { a }", None),
+        (
+            "any { (a) }",
+            Some("the step is not `any` of distinct named actions of this module"),
+        ),
+        (
+            "(any { a })",
+            Some("the step is not `any` of distinct named actions of this module"),
+        ),
+    ] {
+        let text = module("module m {", step);
+        let inventory = read(&text, &["t"], &[]).unwrap();
+        match reason {
+            Some(reason) => is_unsupported(&inventory, "step", reason),
+            None => assert_eq!(*meaning(&inventory, "a"), Meaning::Fact { role: "branch" }),
+        }
+    }
+    // A comment at the end of the file needs a line break, and `#!` is only read at the start.
+    for (text, line) in [
+        (format!("{}// end", module("module m {", "any { a }")), 2),
+        (format!("\n#!/x\n{}", module("module m {", "any { a }")), 2),
+        (format!(" #!/x\n{}", module("module m {", "any { a }")), 1),
+    ] {
+        assert_eq!(
+            read(&text, &["t"], &[]),
+            Err(QuintError::UnsupportedSyntax { line })
         );
     }
 }
