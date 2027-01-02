@@ -15,7 +15,7 @@ reveal an omission.
 | Record | Contents |
 |---|---|
 | `Source` | File label and revision |
-| `Declaration` | Unique ID, first line, original text and meaning |
+| `Declaration` | Unique ID, first line, original text, meaning, and requirement IDs if the source records them |
 | `Meaning::Property` | Property over source predicates, terminal policy and idling policy |
 | `Meaning::Assumption` | Justice, weak or strong fairness and the property IDs it applies to |
 | `Meaning::Fact` | A fact that fixes the model, such as an initial state or a constant |
@@ -31,39 +31,50 @@ A mapping covers one Rust model. Split an inventory that needs several models.
 specification lets any state repeat. The checker adds steps only at terminal states, so the Rust
 model needs an explicit self-loop at every state to match it.
 
+`Property::Reachable` means that some finite path reaches the predicate, as `find_state` reports.
+The path does not need an infinite continuation, so the scope has no effect and a fairness
+assumption cannot apply. A specification that asks for a witness on an eligible infinite execution
+has another meaning. Record it as `Unsupported`.
+
+The expected trigger classification of a response is not part of a mapping. A test generator takes
+it as a separate reviewed input.
+
 ## Rules
 
 `validate` reports every violation of these rules. The columns give the `category`, the `subject`
-and the context stored in the diagnostic. "Binding context" means the declaration ID, its current
+and the context stored in the diagnostic. An `Invalid` field has the subject `Field(name)` if the
+entry has a nonblank declaration ID, and for the mapping's `model`. Otherwise it has the subject
+`Row { list, index, field }`, because the context alone cannot identify the entry. "Binding context" means the declaration ID, its current
 location if the inventory has the ID, and for a test binding its test name.
 
 ### Inventory
 
 | # | Rule | Category and subject | Context |
 |---|---|---|---|
-| I1 | Strings are nonblank and lines are at least 1. | `Invalid`, `Field(name)` | The declaration, for a declaration's fields |
+| I1 | Strings are nonblank and lines are at least 1. | `Invalid`, `Field(name)` or `Row` | The declaration, for a declaration's fields |
 | I2 | There is a source, and there is a property declaration. | `Missing`, `Field("sources")` or `Field("properties")` | None |
 | I3 | Source files are unique. Declaration IDs are unique. | `Duplicate`, `Source(file)` or `Declaration` | The later declaration |
 | I4 | A declaration's file is one of the sources. | `Unknown`, `Source(file)` | The declaration |
-| I5 | A `Formula` lists its predicates without repetition. | `Missing`, `Field("predicates")`, or `Duplicate`, `Predicate(name)` | The declaration |
-| I6 | An assumption applies to at least one declaration. Each ID refers to a property and occurs once. | `Missing`, `Field("applies_to")`, or `Unknown` or `Duplicate`, `AppliesTo(id)` | The assumption's declaration |
+| I5 | A `Formula` lists its predicates without repetition. Requirement IDs are not repeated. | `Missing`, `Field("predicates")`, `Duplicate`, `Predicate(name)`, or `Duplicate`, `Field("requirement_ids")` | The declaration |
+| I6 | An assumption applies to at least one declaration. Each ID refers to a property other than `Reachable` and occurs once. | `Missing`, `Field("applies_to")`, or `Unknown`, `Mismatched` or `Duplicate`, `AppliesTo(id)` | The assumption's declaration |
 | I7 | Every declaration has a supported meaning. | `Unsupported`, `Declaration` | The declaration |
 
-An assumption can name an `Unsupported` declaration in `applies_to`. Rule I7 reports that
-declaration.
+For I6, `Unknown` means that the inventory has no such ID. `Mismatched` means that the declaration
+is a fact, an assumption or a `Reachable` property. The entry then applies to nothing. An
+assumption can name an `Unsupported` declaration in `applies_to`. Rule I7 reports that declaration.
 
 ### Mapping
 
 | # | Rule | Category and subject | Context |
 |---|---|---|---|
-| M1 | Strings are nonblank and lines are at least 1. | `Invalid`, `Field(name)` | Binding context, for a binding's fields |
+| M1 | Strings are nonblank and lines are at least 1. | `Invalid`, `Field(name)` or `Row` | Binding context, for a binding's fields |
 | M2 | The reviewed sources match the inventory's files and revisions. | `Missing`, `Unknown`, `Duplicate` or `Stale`, `Source(file)` | None |
 | M3 | A binding refers to a declaration of its kind. | `Unknown`, `Declaration`, or `Mismatched`, `Binding` | Binding context |
 | M4 | The reviewed file, line and text match the declaration. | `Stale`, `Declaration` | Binding context |
-| M5 | A declaration has one binding. | `Duplicate`, `Declaration` | The later binding's context |
+| M5 | A declaration has one binding of its kind. | `Duplicate`, `Declaration` | The later binding's context |
 | M6 | Every supported declaration has a binding of its kind. | `Missing`, `Declaration` | The declaration |
 | M7 | A test checks the declared property in the declared scope. | `Mismatched`, `Property`, `Terminal` or `Idling` | Binding context |
-| M8 | A test names a requirement ID, and repeats none. | `Missing` or `Duplicate`, `Field("requirement_ids")` | Binding context |
+| M8 | A test names a requirement ID, and repeats none. If the declaration records requirement IDs, the test names the same set. | `Missing`, `Duplicate` or `Mismatched`, `Field("requirement_ids")` | Binding context |
 | M9 | A test supplies exactly the assumptions that apply to its declaration. | `Missing`, `Mismatched`, `Unknown` or `Duplicate`, `Assumption(id)` | Binding context |
 | M10 | An assumption binding has the declared kind and the declared predicate or action. | `Mismatched`, `Assumption(id)` | Binding context |
 | M11 | Each predicate or action in use has one row. | `Missing`, `Ambiguous` or `Duplicate`, `Predicate(name)` or `Action(name)` | Each declaration that uses it, with its bound test |
@@ -77,14 +88,20 @@ and `Duplicate` otherwise.
 
 ### Avoiding repeated reports
 
+- M7 compares properties as recorded. For a `Formula` that includes the text and the order of the
+  predicates, so a predicate left out of the binding is a mismatch.
+- For M8, a test without any requirement ID yields only `Missing`.
 - A blank value or a zero line yields `Invalid` and takes part in no lookup or comparison. A
   binding with an invalid reviewed field is not also reported as stale. A blank declaration ID or
   test name is left out of the context. An inventory declaration still supplies its location.
 - A binding whose ID is blank or unknown takes part only in M1 and M3.
-- The first item with an ID, file or declaration is used. Each later one yields `Duplicate`, in
-  addition to any `Invalid` fields, and takes part in no other rule.
-- A binding of the wrong kind yields `Mismatched` and does not satisfy M6. It takes part in no
-  other rule.
+- The first source with a file and the first declaration with an ID are used. Each later one
+  yields `Duplicate`, in addition to any `Invalid` fields, and takes part in no other rule.
+- A binding of the wrong kind yields `Mismatched`, in addition to any `Invalid` fields. It takes
+  part in no other rule. In particular, it neither satisfies M6 nor makes another binding a
+  duplicate.
+- Among the bindings of the right kind for a declaration, the first is used and each later one
+  yields `Duplicate` in the same way.
 - A binding to an `Unsupported` declaration takes part only in M1. A test can supply an
   `Unsupported` declaration as an assumption without a further report. While an inventory has an
   `Unsupported` declaration, M12 is not applied, because that declaration may use the row.
@@ -93,16 +110,25 @@ and `Duplicate` otherwise.
 Diagnostics follow this order: inventory sources, then declarations in order, each with I1 and
 I3–I7, then I2, then the mapping's model and sources, then tests, assumptions and facts in order,
 then unbound declarations in inventory order, then predicates and then actions. Within one item
-they follow the rule numbers and then the order of fields and list entries. For M9, the listed
-IDs come first and the missing assumptions follow in inventory order. For predicates, M11 comes
-first, by declaration and then by predicate, and M12 follows in row order. Actions add M13 in row
-order.
+they follow the rule numbers and then the order of fields and list entries. The more specific
+orders are as follows.
+
+- For the mapping's sources, the listed ones come first and the missing ones follow in inventory
+  order.
+- For M9, the listed IDs come first and the missing assumptions follow in inventory order.
+- For predicates, M1 comes first in row order, then M11 by declaration and then by predicate, and
+  then M12 in row order. Actions follow the same order and add M13 in row order.
 
 ### Field names
 
 `Field` holds the name of the public field. It uses `predicate` or `action` for the string in a
 property or an assumption, `formula` for the text of a `Formula`, `predicates` for an entry of
-its list, and `file` and `line` for a location.
+its list, and `file` and `line` for a location. The fields of a reviewed declaration are `id`,
+`file`, `line` and `text`.
+
+`Row` names one of the lists `inventory.sources`, `inventory.declarations`, `mapping.sources`,
+`mapping.tests`, `mapping.assumptions`, `mapping.facts`, `mapping.predicates` and
+`mapping.actions`.
 
 ### Text form
 
@@ -113,8 +139,9 @@ both the declaration and the test are unknown.
 orders.md:8: missing assumption `R-TAKE` (declaration `R-DONE`, test `done_eventually`)
 ```
 
-The location comes first, then the category in lowercase, then the subject. Subjects are written
-as ``field `name` ``, ``source `file` ``, `declaration`, `binding kind`, `property`,
+The location comes first, then the category in lowercase, then the subject. A control character in
+a name is written with its Rust escape from `char::escape_default`, so the text stays on one line.
+Subjects are written as ``field `name` ``, `` `list[index].field` `` for a `Row`, ``source `file` ``, `declaration`, `binding kind`, `property`,
 `terminal policy`, `idling policy`, ``assumption `id` ``, ``target property `id` ``,
 ``predicate `name` `` and ``action `name` ``.
 

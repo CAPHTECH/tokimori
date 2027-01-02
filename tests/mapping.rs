@@ -39,7 +39,7 @@ fn i1_inventory_values_are_nonblank() {
             i.sources[0].revision = " ";
             m.sources[0].revision = "r3";
         }),
-        [(Invalid, Subject::Field("revision"), None, None)]
+        [(Invalid, row("inventory.sources", 0, "revision"), None, None)]
     );
     type Edit = fn(&mut Declaration<'static>);
     let cases: [(usize, &str, Edit); 7] = [
@@ -87,12 +87,19 @@ fn i1_inventory_values_are_nonblank() {
     inventory.declarations[LOST].id = "";
     let diagnostics = validate(&inventory, &mapping).unwrap_err();
     assert_eq!(diagnostics[0].category, Invalid);
-    assert_eq!(diagnostics[0].subject, Subject::Field("id"));
+    assert_eq!(
+        diagnostics[0].subject,
+        row("inventory.declarations", LOST, "id")
+    );
     assert_eq!(diagnostics[0].declaration, None);
     assert_eq!(
         diagnostics[0].location,
         Some(inventory.declarations[LOST].location)
     );
+}
+
+fn row(list: &'static str, index: usize, field: &'static str) -> Subject<'static> {
+    Subject::Row { list, index, field }
 }
 
 fn property(property: Property<'static>) -> Meaning<'static> {
@@ -148,6 +155,19 @@ fn i3_i4_sources_and_declaration_ids_are_unique_and_known() {
             }),
             test: None,
         }])
+    );
+    // A later declaration reports its own blank fields at its own location.
+    inventory.declarations.last_mut().unwrap().text = "";
+    let found = validate(&inventory, &mapping).unwrap_err();
+    assert_eq!(
+        found
+            .iter()
+            .map(|d| (d.category, d.subject, d.location.unwrap().line))
+            .collect::<Vec<_>>(),
+        [
+            (Invalid, Subject::Field("text"), 20),
+            (Duplicate, Subject::Declaration, 20),
+        ]
     );
     assert_eq!(
         edited(|i, m| {
@@ -206,10 +226,14 @@ fn i6_assumptions_name_the_properties_they_cover() {
             ),
         ]
     );
-    for id in ["R-GONE", "R-START"] {
+    for (id, category) in [
+        ("R-GONE", Unknown),
+        ("R-START", Mismatched),
+        ("R-TAKE", Mismatched),
+    ] {
         assert_eq!(
             applies_to(vec!["R-DONE", id]),
-            [(Unknown, Subject::AppliesTo(id), TAKE_ID, None)]
+            [(category, Subject::AppliesTo(id), TAKE_ID, None)]
         );
     }
     assert_eq!(
@@ -254,7 +278,7 @@ fn i7_an_unsupported_declaration_always_fails() {
 #[test]
 fn m1_mapping_values_are_nonblank() {
     type Edit = fn(&mut Mapping<'static>);
-    let cases: [(&str, Option<&str>, Option<&str>, Edit); 13] = [
+    let cases: [(&str, Option<&str>, Option<&str>, Edit); 8] = [
         ("model", None, None, |m| m.model = " "),
         ("text", DONE_ID, DONE_TEST, |m| {
             m.tests[0].declaration.text = ""
@@ -265,18 +289,11 @@ fn m1_mapping_values_are_nonblank() {
         ("line", DONE_ID, DONE_TEST, |m| {
             m.tests[0].declaration.location.line = 0
         }),
-        ("requirement_ids", LOST_ID, LOST_TEST, |m| {
-            m.tests[1].requirement_ids[0] = ""
+        ("requirement_ids", DONE_ID, DONE_TEST, |m| {
+            m.tests[0].requirement_ids[0] = ""
         }),
         ("test", DONE_ID, None, |m| m.tests[0].test = ""),
         ("formula", DONE_ID, DONE_TEST, |m| m.tests[0].formula = ""),
-        ("atom", None, None, |m| m.predicates[0].atom = ""),
-        ("observation", None, None, |m| {
-            m.predicates[0].observation = ""
-        }),
-        ("rust", None, None, |m| m.actions[0].rust = ""),
-        ("enabled", None, None, |m| m.actions[0].enabled = ""),
-        ("taken", None, None, |m| m.actions[0].taken = ""),
         ("correspondence", Some("R-START"), None, |m| {
             m.facts[0].correspondence = ""
         }),
@@ -288,11 +305,42 @@ fn m1_mapping_values_are_nonblank() {
             "{field}"
         );
     }
+    // Rows have no declaration ID, so the diagnostic gives their position.
+    assert_eq!(
+        edited(|_, m| {
+            m.sources[0].revision = "";
+            m.predicates[1].atom = "";
+            m.predicates[1].observation = "";
+            m.actions[0].rust = "";
+            m.actions[0].enabled = "";
+            m.actions[0].taken = "";
+        }),
+        [
+            (Invalid, row("mapping.sources", 0, "revision"), None, None),
+            (Invalid, row("mapping.predicates", 1, "atom"), None, None),
+            (
+                Invalid,
+                row("mapping.predicates", 1, "observation"),
+                None,
+                None
+            ),
+            (Invalid, row("mapping.actions", 0, "rust"), None, None),
+            (Invalid, row("mapping.actions", 0, "enabled"), None, None),
+            (Invalid, row("mapping.actions", 0, "taken"), None, None),
+        ]
+    );
+    assert_eq!(
+        edited(|_, m| m.actions[0].action = ""),
+        [
+            (Invalid, row("mapping.actions", 0, "action"), None, None),
+            (Missing, Subject::Action("take"), TAKE_ID, None),
+        ]
+    );
     // A blank ID identifies nothing, so its declaration also lacks a binding.
     assert_eq!(
         edited(|_, m| m.tests[0].declaration.id = ""),
         [
-            (Invalid, Subject::Field("id"), None, DONE_TEST),
+            (Invalid, row("mapping.tests", 0, "id"), None, DONE_TEST),
             (Missing, Subject::Declaration, DONE_ID, None),
         ]
     );
@@ -321,6 +369,34 @@ fn m2_reviewed_sources_match_the_inventory() {
         edited(|i, _| i.sources[0].revision = "r4"),
         [(Stale, subject, None, None)]
     );
+    // Sources match by file in any order. Listed sources are reported before missing ones.
+    let other = Source {
+        file: "limits.md",
+        revision: "r1",
+    };
+    assert_eq!(
+        edited(|i, m| {
+            i.sources.push(other);
+            m.sources.insert(0, other);
+        }),
+        []
+    );
+    let (mut inventory, mut mapping) = standalone();
+    inventory.sources.push(other);
+    mapping.sources.insert(0, other);
+    assert_shared_controls(&inventory, &mapping);
+    assert_eq!(
+        edited(|i, m| {
+            i.sources.insert(0, other);
+            i.sources[1].revision = "r4";
+            m.sources.push(extra);
+        }),
+        [
+            (Stale, subject, None, None),
+            (Unknown, Subject::Source("notes.md"), None, None),
+            (Missing, Subject::Source("limits.md"), None, None),
+        ]
+    );
 }
 
 #[test]
@@ -344,6 +420,23 @@ fn m3_bindings_refer_to_a_declaration_of_their_kind() {
         [
             (Mismatched, Subject::Binding, LOST_ID, None),
             (Missing, Subject::Declaration, LOST_ID, None),
+        ]
+    );
+    // A binding of the wrong kind does not displace the right one, before or after it.
+    assert_eq!(
+        edited(|_, m| {
+            let mut test = m.tests[0].clone();
+            test.declaration = m.assumptions[0].declaration;
+            test.test = "misplaced";
+            m.tests.push(test);
+            m.facts.push(FactBinding {
+                declaration: m.assumptions[0].declaration,
+                correspondence: "the Take action",
+            });
+        }),
+        [
+            (Mismatched, Subject::Binding, TAKE_ID, Some("misplaced")),
+            (Mismatched, Subject::Binding, TAKE_ID, None),
         ]
     );
 }
@@ -434,6 +527,74 @@ fn m7_m8_tests_check_the_declared_property_and_scope() {
                 LOST_TEST
             ),
         ]
+    );
+}
+
+#[test]
+fn m7_formulas_match_as_recorded() {
+    let formula = |text, predicates: &[&'static str]| Property::Formula {
+        text,
+        predicates: predicates.to_vec(),
+    };
+    for (text, predicates) in [
+        ("finished U lost", vec!["finished"]),
+        ("finished U lost", vec!["lost", "finished"]),
+        ("finished U lost", vec!["finished", "lost", "lost"]),
+        ("finished W lost", vec!["finished", "lost"]),
+    ] {
+        assert_eq!(
+            edited(|i, m| {
+                i.declarations[LOST].meaning =
+                    property(formula("finished U lost", &["finished", "lost"]));
+                m.tests[1].property = formula(text, &predicates);
+            }),
+            [(Mismatched, Subject::Property, LOST_ID, LOST_TEST)],
+            "{text} {predicates:?}"
+        );
+    }
+}
+
+#[test]
+fn m8_tests_name_the_recorded_requirements() {
+    let recorded = Subject::Field("requirement_ids");
+    for ids in [
+        vec!["REQ-SAFETY"],
+        vec!["REQ-UNRELATED"],
+        vec!["REQ-SAFETY", "REQ-PROGRESS", "REQ-UNRELATED"],
+    ] {
+        assert_eq!(
+            edited(|_, m| m.tests[1].requirement_ids = ids),
+            [(Mismatched, recorded, LOST_ID, LOST_TEST)]
+        );
+    }
+    // The source records none for R-DONE, so the reviewer supplies them.
+    assert_eq!(
+        edited(|_, m| m.tests[0].requirement_ids = vec!["REQ-REVIEWED"]),
+        []
+    );
+    assert_eq!(
+        edited(|i, _| i.declarations[LOST].requirement_ids.push("REQ-SAFETY")),
+        [(Duplicate, recorded, LOST_ID, None)]
+    );
+}
+
+#[test]
+fn reachability_takes_no_fairness_assumption() {
+    // R-DONE becomes existential, so strong fairness can no longer apply to it.
+    let reachable = Property::Reachable("finished");
+    let take = Subject::Assumption("R-TAKE");
+    let with = |supplied: Vec<&'static str>| {
+        edited(|i, m| {
+            i.declarations[2].meaning = property(reachable.clone());
+            m.tests[0].property = reachable.clone();
+            m.tests[0].assumptions = supplied;
+        })
+    };
+    let target = (Mismatched, Subject::AppliesTo("R-DONE"), TAKE_ID, None);
+    assert_eq!(with(vec![]), [target]);
+    assert_eq!(
+        with(vec!["R-TAKE"]),
+        [target, (Mismatched, take, DONE_ID, DONE_TEST)]
     );
 }
 
@@ -642,6 +803,16 @@ fn diagnostics_have_a_one_line_text_form() {
     for (category, subject, expected) in [
         (Invalid, Subject::Field("model"), "invalid field `model`"),
         (Stale, Subject::Source("a.md"), "stale source `a.md`"),
+        (
+            Invalid,
+            row("mapping.actions", 1, "taken"),
+            "invalid `mapping.actions[1].taken`",
+        ),
+        (
+            Unknown,
+            Subject::Predicate("two\nlines \u{1b}é"),
+            r"unknown predicate `two\nlines \u{1b}é`",
+        ),
         (Unknown, Subject::Declaration, "unknown declaration"),
         (Mismatched, Subject::Binding, "mismatched binding kind"),
         (Mismatched, Subject::Property, "mismatched property"),

@@ -21,6 +21,7 @@
 //!     sources: vec![source],
 //!     declarations: vec![Declaration {
 //!         id: "DELIVERY-1",
+//!         requirement_ids: vec!["REQ-DELIVERY"],
 //!         location: Location { file: source.file, line: 12 },
 //!         text: "Every pending order is eventually delivered.",
 //!         meaning: Meaning::Property { property: property.clone(), scope },
@@ -104,6 +105,9 @@ pub struct Inventory<'a> {
 pub struct Declaration<'a> {
     /// The identity of this declaration, unique within the inventory.
     pub id: &'a str,
+    /// The logical requirement IDs recorded in the source. Leave this empty if the source has none.
+    /// Otherwise the binding must name the same IDs.
+    pub requirement_ids: Vec<&'a str>,
     /// Where the declaration begins.
     pub location: Location<'a>,
     /// The original text, which can span lines.
@@ -126,7 +130,8 @@ pub enum Meaning<'a> {
     Assumption {
         /// The assumption over a source predicate or action.
         assumption: Assumption<'a>,
-        /// The IDs of all property declarations checked under this assumption.
+        /// The IDs of all property declarations checked under this assumption. A
+        /// [`Property::Reachable`] declaration cannot be among them.
         applies_to: Vec<&'a str>,
     },
     /// A fact that fixes the model, such as an initial state, a constant or a bound.
@@ -161,9 +166,13 @@ pub enum Property<'a> {
         /// The predicate that discharges the obligation.
         response: &'a str,
     },
-    /// Some path reaches the predicate. This is existential, unlike the other forms.
+    /// Some finite path from an initial state reaches the predicate, as in
+    /// [`find_state`](crate::find_state). This is existential, unlike the other forms. The path
+    /// does not need an infinite continuation, so no fairness assumption can apply and the scope
+    /// has no effect.
     Reachable(&'a str),
-    /// A formula in some other form, compared as text.
+    /// A formula in some other form. Two formulas match if their text and predicate lists are
+    /// identical, including the order of the predicates.
     Formula {
         /// The nonblank formula.
         text: &'a str,
@@ -262,7 +271,8 @@ pub struct ActionMapping<'a> {
 pub struct TestBinding<'a> {
     /// The declaration at review time.
     pub declaration: Reviewed<'a>,
-    /// One or more logical requirement IDs. Declarations can share an ID.
+    /// One or more logical requirement IDs. Declarations can share an ID. If the source records
+    /// requirement IDs for the declaration, name the same ones in any order.
     pub requirement_ids: Vec<&'a str>,
     /// The name of the Rust test.
     pub test: &'a str,
@@ -301,7 +311,7 @@ pub enum Category {
     Invalid,
     /// A required item is absent.
     Missing,
-    /// An item refers to nothing in the inventory.
+    /// An item refers to nothing in the inventory, or a row is not in use.
     Unknown,
     /// An item that must be unique is repeated.
     Duplicate,
@@ -311,15 +321,24 @@ pub enum Category {
     Ambiguous,
     /// The declaration has no supported meaning.
     Unsupported,
-    /// The binding disagrees with the meaning of its declaration.
+    /// A binding disagrees with its declaration, or a reference names an item of another kind.
     Mismatched,
 }
 
 /// The item that a diagnostic is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Subject<'a> {
-    /// A field of the inventory, a declaration or a binding.
+    /// A field of the inventory, the mapping or the affected declaration or binding.
     Field(&'static str),
+    /// A field of a list entry that has no declaration ID to name it.
+    Row {
+        /// The list, such as `mapping.actions` or `inventory.sources`.
+        list: &'static str,
+        /// The zero-based index of the entry.
+        index: usize,
+        /// The field of the entry.
+        field: &'static str,
+    },
     /// A source, by its file.
     Source(&'a str),
     /// The declaration as a whole.
@@ -364,14 +383,14 @@ impl fmt::Display for Diagnostic<'_> {
     }
 }
 
-/// Compares an inventory with its reviewed mapping and returns every inconsistency.
+/// Compares an inventory with its reviewed mapping and returns the inconsistencies.
 ///
 /// The mapping must record the current revision of each source. Each supported declaration needs
 /// exactly one binding of the matching kind, with the current location and text. A test must
 /// check the declared property in the declared scope and supply exactly the assumptions that
 /// apply to it. Each predicate and action in use needs exactly one row, and each row must be in
-/// use. Distinct actions need distinct Rust expressions. An [`Meaning::Unsupported`] declaration
-/// always fails. See the [rules](https://github.com/CAPHTECH/tokimori/blob/main/docs/mapping.md#rules).
+/// use. Distinct actions need distinct Rust expressions. A [`Meaning::Unsupported`] declaration
+/// always fails, and while there is one, unused rows are not reported. See the [rules](https://github.com/CAPHTECH/tokimori/blob/main/docs/mapping.md#rules).
 ///
 /// Expressions, formulas, observations and facts are compared as text or only checked for
 /// content. Success establishes that the records are complete and consistent. It is not a

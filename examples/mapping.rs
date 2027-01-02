@@ -76,6 +76,8 @@ fn inventory() -> Inventory<'static> {
             },
         ),
     ];
+    // Every line needs a meaning. Otherwise an added requirement would be left out unnoticed.
+    assert_eq!(REQUIREMENTS.lines().count(), meanings.len());
     Inventory {
         sources: vec![Source {
             file,
@@ -87,6 +89,7 @@ fn inventory() -> Inventory<'static> {
             .enumerate()
             .map(|(index, (text, (id, meaning)))| Declaration {
                 id,
+                requirement_ids: vec![],
                 location: Location {
                     file,
                     line: index + 1,
