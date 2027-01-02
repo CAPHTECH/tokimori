@@ -4,13 +4,25 @@ use super::parse::{Item, Parent, Scope};
 use super::token::Token;
 
 /// A signature that is not a subset signature, and its bounds in one command.
-struct Node<'p> {
-    item: &'p Item,
+struct Node {
+    abstracted: bool,
+    /// The name after `extends`.
+    parent: Option<usize>,
     extensions: Vec<usize>,
     /// The entry of the scope, or the bound of a static `one` or `lone`.
     number: Option<u64>,
     /// Whether the signature always has as many atoms as its number.
     exact: bool,
+}
+
+/// What holds for a signature together with everything below it.
+#[derive(Clone, Default)]
+struct Subtree {
+    /// Whether the signature has a number or its extensions determine its size.
+    bounded: bool,
+    any_number: bool,
+    /// The atoms that the signature must have.
+    required: u64,
 }
 
 /// Checks that Alloy uses the signature bounds as written, or returns the reason why it might not.
@@ -27,15 +39,18 @@ pub(super) fn check_effective(
         let Some(header) = item.signature.as_ref() else {
             continue;
         };
-        if matches!(header.parent, Parent::Subset) {
-            continue;
-        }
+        let parent = match header.parent {
+            Parent::None => None,
+            Parent::Extends(name) => Some(name),
+            Parent::Subset => continue,
+        };
         let multiplicity = header.multiplicity.filter(|_| !header.variable);
         let multiplicity = multiplicity.map(|index| tokens[index].text);
         for name in &item.names {
             names.insert(tokens[*name].text, nodes.len());
             nodes.push(Node {
-                item,
+                abstracted: header.abstracted,
+                parent,
                 extensions: Vec::new(),
                 number: matches!(multiplicity, Some("one" | "lone")).then_some(1),
                 exact: multiplicity == Some("one"),
@@ -64,12 +79,12 @@ pub(super) fn check_effective(
 /// Links each signature to its parent and returns every signature after its parent.
 fn top_down(
     tokens: &[Token<'_>],
-    nodes: &mut [Node<'_>],
+    nodes: &mut [Node],
     names: &HashMap<&str, usize>,
 ) -> Result<Vec<usize>, &'static str> {
     let mut order = Vec::new();
     for index in 0..nodes.len() {
-        match parent(nodes[index].item) {
+        match nodes[index].parent {
             Some(name) => {
                 let parent = names
                     .get(tokens[name].text)
@@ -90,54 +105,47 @@ fn top_down(
     Ok(order)
 }
 
-fn parent(item: &Item) -> Option<usize> {
-    match item.signature.as_ref()?.parent {
-        Parent::Extends(name) => Some(name),
-        _ => None,
-    }
-}
-
-/// Compares each signature's number with the atoms that it must have, from the extensions up.
+/// Checks the shape and the number of every signature.
 ///
 /// `general` is the number for top-level signatures without their own bound.
-fn check_bounds(
-    nodes: &[Node<'_>],
-    order: &[usize],
-    general: Option<u64>,
-) -> Result<(), &'static str> {
-    let mut bounded = vec![false; nodes.len()];
-    let mut required = vec![0_u64; nodes.len()];
+fn check_bounds(nodes: &[Node], order: &[usize], general: Option<u64>) -> Result<(), &'static str> {
+    let mut number_above = vec![false; nodes.len()];
+    for index in order {
+        for extension in &nodes[*index].extensions {
+            number_above[*extension] = number_above[*index] || nodes[*index].number.is_some();
+        }
+    }
+    let mut subtrees = vec![Subtree::default(); nodes.len()];
     for index in order.iter().rev().copied() {
         let node = &nodes[index];
-        let extensions = node.extensions.iter().copied();
-        let with_bound = extensions.clone().filter(|e| bounded[*e]).count();
-        let abstracted = node.item.signature.as_ref().is_some_and(|s| s.abstracted);
-        if abstracted && with_bound > 0 && with_bound < node.extensions.len() {
-            return Err("an abstract signature has extensions with and without their own bound");
+        let below = || node.extensions.iter().map(|e| &subtrees[*e]);
+        let any_number = below().any(|subtree| subtree.any_number);
+        let required = below().fold(0_u64, |sum, subtree| sum.saturating_add(subtree.required));
+        let determined = node.abstracted
+            && node.number.is_none()
+            && !node.extensions.is_empty()
+            && below().all(|subtree| subtree.bounded);
+
+        let has_safe_shape = !node.abstracted
+            || node.extensions.len() < 2
+            || node.extensions.iter().all(|e| nodes[*e].number.is_some())
+            || !any_number
+            || (determined && !number_above[index]);
+        if !has_safe_shape {
+            return Err("the scope of an extension can depend on the order of the declarations");
         }
-        // Depending on the order of the declarations, Alloy can derive the bound of such an
-        // extension from the parent's number before it considers the extension's own extensions.
-        let derived = extensions.clone().any(|e| nodes[e].number.is_none());
-        if abstracted && node.number.is_some() && with_bound > 1 && derived {
-            return Err("an abstract signature can limit an extension without its own number");
-        }
-        let determined = abstracted && with_bound > 0;
-        bounded[index] = node.number.is_some() || determined;
 
         let mut number = node.number;
-        if !bounded[index] && parent(node.item).is_none() {
-            number = general;
-            if number.is_none() {
-                return Err("no number applies to a top-level signature");
-            }
+        if number.is_none() && !determined && node.parent.is_none() {
+            number = Some(general.ok_or("no number applies to a top-level signature")?);
         }
-        let atoms = extensions.fold(0_u64, |sum, e| sum.saturating_add(required[e]));
-        if number.is_some_and(|number| number < atoms) {
+        if number.is_some_and(|number| number < required) {
             return Err("the extensions of a signature need more atoms than its number");
         }
-        required[index] = match number {
-            Some(number) if node.exact => number,
-            _ => atoms,
+        subtrees[index] = Subtree {
+            bounded: node.number.is_some() || determined,
+            any_number: node.number.is_some() || any_number,
+            required: node.number.filter(|_| node.exact).unwrap_or(required),
         };
     }
     Ok(())
