@@ -4,7 +4,7 @@
 
 ## Principles for writing tests
 
-The initial scope is `.dsl` files in xiryu's `state_machine` domain. AI helps extract the specified properties, identify candidate mappings to the implementation, write Rust tests, and explain failures. Review decisions that change the specification's meaning or the scope of verification separately from test writing. Once the semantics and the mapping are established, the [test generator](generate.md) can write the test functions.
+The tables below cover `.dsl` files in xiryu's `state_machine` domain. For other languages, see the adapters for [TLA+](tla.md), [Quint](quint.md) and [Alloy 6](alloy.md). AI helps extract the specified properties, identify candidate mappings to the implementation, write Rust tests, and explain failures. Review decisions that change the specification's meaning or the scope of verification separately from test writing. Once the semantics and the mapping are established, the [test generator](generate.md) can write the test functions.
 
 Each test answers two questions.
 

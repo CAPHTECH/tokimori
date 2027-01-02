@@ -16,7 +16,7 @@ Use `lasso.replay(&model)` for an infinite counterexample and `path.replay(&mode
 
 Use `lasso.compact(&model)` to replay and shorten a recorded witness while preserving its infinite sequence of source states and steps, including any terminal stutters. This also preserves fairness on a fair witness. The action type must implement `Eq`.
 
-For a check without fairness assumptions, `check_minimized(&model, &formula)` can select a different violation. It minimizes the sum of prefix and cycle edges in the model–automaton product, including the closing edge. Use `check_minimized_with_options` to preserve a specified terminal policy and budget. Replay the returned lasso and evaluate the original formula on it. [Runnable example](https://github.com/CAPHTECH/tokimori/blob/v0.6.0/examples/shortest.rs)
+For a check without fairness assumptions, `check_minimized(&model, &formula)` can select a different violation. It minimizes the sum of prefix and cycle edges in the model–automaton product, including the closing edge. Use `check_minimized_with_options` to preserve a specified terminal policy and budget. Replay the returned lasso and evaluate the original formula on it. [Runnable example](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/examples/shortest.rs)
 
 ## Assign the failure
 
