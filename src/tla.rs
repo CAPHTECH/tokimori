@@ -100,17 +100,18 @@ pub struct Error<'a> {
 /// The reason that no inventory could be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// A token on this line does not fit the grammar. An unclosed comment or string is reported
-    /// on the line where it opens.
+    /// A token on this line does not fit the grammar. A unit or a statement that ends too early is
+    /// reported on the line of its last token, and an unclosed comment or string on the line where
+    /// it opens.
     Syntax,
     /// The module has no `MODULE` header or no `====` end, or the configuration has no
     /// `SPECIFICATION`. The value is the missing word. The line is 1.
     Missing(&'static str),
     /// The name on this line has no definition, or is assigned without being a declared constant.
     Undefined,
-    /// This line declares, defines, assigns or selects something again. This also covers a
-    /// repeated fairness conjunct, and a property whose operator already has a role in the
-    /// specification.
+    /// This line declares, defines, assigns or selects something again, or repeats `EXTENDS` or
+    /// `SPECIFICATION`. This also covers a repeated fairness conjunct, and a property whose
+    /// operator already has a role in the specification.
     Duplicate,
     /// The configuration does not assign the constant declared on this line.
     Unassigned,

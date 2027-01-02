@@ -668,6 +668,7 @@ fn fairness_is_supported_only_for_a_named_disjunct_of_next() {
             Meaning::Fact { role: "operator" }
         );
     }
+    module_error("Up \\/ Reset", "Up \\/ Other", 9, ErrorKind::Undefined);
     for next in ["Up", "\n  \\/ Up\n  \\/ Reset"] {
         let module = replaced(BASE, "Up \\/ Reset", next);
         let inventory = read(&module, BASE_CONFIG).unwrap();
@@ -806,7 +807,6 @@ fn module_syntax_outside_the_subset_is_located() {
     for (from, to, line) in [
         ("EXTENDS Naturals", "EXTENDS Naturals, TLC", 2),
         ("EXTENDS Naturals", "EXTENDS Naturals Integers", 2),
-        ("EXTENDS Naturals", "EXTENDS Naturals\nEXTENDS Integers", 3),
         ("CONSTANT N", "CONSTANT N(_)", 3),
         ("CONSTANT N", "CONSTANT", 3),
         ("VARIABLES x, y", "VARIABLES x, y,", 4),
@@ -814,7 +814,7 @@ fn module_syntax_outside_the_subset_is_located() {
         ("Low ==", "low[n \\in 0..N] ==", 11),
         ("Low ==", "LOCAL Low ==", 11),
         ("Low == x <= N", "Low ==", 11),
-        ("Low == x <= N", "Low ==\nx <= N", 12),
+        ("Low == x <= N", "Low == x\n<= N", 12),
         ("Low == x <= N", "Low == x <= N  Extra == 1", 11),
         (
             "Low == x <= N",
@@ -847,6 +847,7 @@ fn module_syntax_outside_the_subset_is_located() {
     }
     module_error("\n====\n", "\n", 1, Missing("===="));
     for (from, to, line) in [
+        ("EXTENDS Naturals", "EXTENDS Naturals\nEXTENDS Integers", 3),
         ("CONSTANT N", "CONSTANT N\nCONSTANT N", 4),
         ("VARIABLES x, y", "VARIABLES x, y, x", 4),
         ("VARIABLES x, y", "VARIABLES x, y, N", 4),
@@ -885,8 +886,8 @@ fn the_configuration_grammar_is_closed() {
     for (config, line) in [
         ("SPECIFICATION Spec\nCONSTANT N <- Low\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N = -1\nINVARIANT Low", 2),
-        ("SPECIFICATION Spec\nCONSTANT N = {1, 2\nINVARIANT Low", 3),
-        ("SPECIFICATION Spec\nCONSTANT N =\nINVARIANT Low", 3),
+        ("SPECIFICATION Spec\nCONSTANT N = {1, 2\nINVARIANT Low", 2),
+        ("SPECIFICATION Spec\nCONSTANT N =\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N = 1 2\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N = 1\nINVARIANT Low, High", 3),
         ("SPECIFICATION Spec Spec\nCONSTANT N = 1\nINVARIANT Low", 1),
@@ -954,7 +955,7 @@ fn the_configuration_grammar_is_closed() {
 #[test]
 fn constants_follow_the_configuration() {
     let module = replaced(BASE, "CONSTANT N", "CONSTANTS N, Workers, Mode, Flag");
-    let config = "CONSTANTS\nN = 1 Workers = {w1, {2, \"b\"},\n  {}}\nPROPERTIES Live \\* later\n\
+    let config = "CONSTANTS\nN = 1 Workers = {{w1}, {w2, w3},\n  {}}\nPROPERTIES Live \\* later\n\
                   CONSTANT Flag = TRUE (* x *) Mode\n = \"a = b\" INVARIANTS Low\nSPECIFICATION Spec";
     let inventory = read(&module, config).unwrap();
     let constants: Vec<_> = inventory.declarations[inventory.declarations.len() - 4..]
@@ -969,7 +970,7 @@ fn constants_follow_the_configuration() {
             (
                 "Workers",
                 2,
-                "Workers = {w1, {2, \"b\"},\n  {}}",
+                "Workers = {{w1}, {w2, w3},\n  {}}",
                 constant()
             ),
             ("Flag", 5, "Flag = TRUE", constant()),

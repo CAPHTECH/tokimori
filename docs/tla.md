@@ -25,8 +25,8 @@ call `mapping::validate`. Check the Rust properties separately.
 
 The inventory covers the definitions that the configuration reaches. It starts from the
 `SPECIFICATION` operator and the selected invariants and properties, and follows every operator
-name that occurs in a body, also as a subscript. TLC does not evaluate the other definitions for
-this configuration, and they are left out. Every definition that is reached gives one declaration.
+name that occurs in a body, also as a subscript. The other definitions have no
+effect on what TLC checks for this configuration, and they are left out. Every definition that is reached gives one declaration.
 
 | Source | Declaration ID | Meaning |
 |---|---|---|
@@ -120,7 +120,10 @@ Init /\ [][Next]_vars /\ WF_vars(A) /\ SF_vars(B) ...
 ```
 
 - `Init`, `Next` and `vars` are three different defined operators. There can be any number of
-  fairness conjuncts after them, without repetition. The subscript of a fairness conjunct is a name.
+  fairness conjuncts after them. Two conjuncts that differ at most in blank space and comments are
+  an error. The subscript of a fairness conjunct is a name.
+- If `Next` is a list of names, as described [above](#unsupported-meanings), each of them is a
+  defined operator.
 - The body of `vars` is `<<v1, ..., vn>>`. It lists every declared variable exactly once, in any
   order. If a variable were missing, the specification would say nothing about its steps.
 - `Init` is a state predicate, and `Next` contains no temporal operator. This includes the
@@ -144,7 +147,9 @@ PROPERTY Name ...           or PROPERTIES
 
 - `SPECIFICATION` occurs once. The others can be repeated, and each needs at least one entry.
 - A value is an unsigned integer, a name, a string or a set of values such as `{w1, w2}`. Every
-  declared constant is assigned once, and nothing else is assigned.
+  declared constant is assigned once, and nothing else is assigned. TLC would let an assignment
+  replace a definition.
+- A statement word cannot be a name or a value.
 - An operator is selected once. It cannot be the specification, `Init`, `Next`, `vars` or a named
   disjunct of `Next`.
 - The substitution `<-` and the statements `INIT`, `NEXT`, `CONSTRAINT`, `ACTION_CONSTRAINT`,
@@ -256,7 +261,8 @@ python3 tools/check_tla.py --jar path/to/tla2tools.jar
 
 For each configuration, the script compares the exit code with the Rust verdict. Where TLC explores
 all states, it compares the state graph with the transitions of the wrapped Rust model, including
-the action names and the stuttering steps. Each Rust counterexample is replayed on TLC's graph, and
+the action names. TLC draws the stuttering steps only for temporal properties, and they are
+compared there. Each Rust counterexample is replayed on TLC's graph, and
 each TLC counterexample on the Rust graph. The script also evaluates the property and the fairness
 assumptions on both. The two tools can return different counterexamples. The script fails on a
 missing case, an unexpected exit code or any mismatch.
