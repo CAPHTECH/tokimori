@@ -456,6 +456,24 @@ fn test_names_are_unique_plain_identifiers() {
             );
         }
     }
+    // An import can give the test another name, which an expression could then use.
+    for import in [
+        "use self::messages_are_never_duplicated as limit;",
+        "use self::{a, messages_are_never_duplicated as limit};",
+        "use crate::outbox_spec::r#messages_are_never_duplicated as limit;",
+        "use a::messages_are_never_duplicated;",
+    ] {
+        let hidden = [InvalidTestName {
+            declaration: "P-ONCE",
+            test: "messages_are_never_duplicated",
+        }];
+        assert_eq!(rejected(|_, _, c| c.imports.push(import)), hidden);
+    }
+    let (inventory, mapping, mut config) = outbox();
+    config
+        .imports
+        .push("use a::messages_are_never_duplicated2 as limit;");
+    text(&(inventory, mapping, config));
     for expression in [
         "messages_are_never_duplicated2",
         "xmessages_are_never_duplicated",

@@ -159,7 +159,7 @@ pub enum Diagnostic<'a> {
         declaration: &'a str,
     },
     /// The test name is not a plain ASCII Rust identifier, it is a keyword in some edition, or a
-    /// mapped expression contains it as a word.
+    /// mapped expression or an import contains it as a word.
     InvalidTestName {
         /// The property's declaration.
         declaration: &'a str,

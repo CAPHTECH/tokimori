@@ -2,7 +2,8 @@
 
 [Design overview](README.md) · [Mappings](mapping.md) · [Translation rules](spec-to-test.md) · [Rust API](../src/generate.rs) · [Runnable example](../examples/generate.rs)
 
-`tokimori::generate` writes a Rust test file from a reviewed [mapping](mapping.md). Enable the
+`tokimori::generate` returns the text of a Rust test file for a reviewed [mapping](mapping.md). The
+caller writes the file. Enable the
 `generate` Cargo feature to call it. The feature is off by default and adds no dependencies. The
 generated file uses the default features only, so ordinary test runs do not need the generator.
 
@@ -98,7 +99,7 @@ To keep a counterexample as a regression test, write the states and steps into a
 | G2 | Each import is `use `, then a nonblank text that satisfies G3, then `;`. | `InvalidImport` |
 | G3 | The model, each atom and each action is one expression on one line, as defined below. | `InvalidExpression` |
 | G4 | No property is a `Formula`. | `UnsupportedFormula` |
-| G5 | Each test name is a plain identifier that no mapped expression contains. No two declarations share a name. | `InvalidTestName`, `DuplicateTestName` |
+| G5 | Each test name is a plain identifier that no mapped expression or import contains. No two declarations share a name. | `InvalidTestName`, `DuplicateTestName` |
 | G6 | Each response property has one row in `triggers`, and there are no other rows. | `MissingTrigger`, `DuplicateTrigger`, `UnknownTrigger` |
 
 G1 covers declarations of the inventory without a binding, missing and ambiguous bindings, stale
@@ -143,10 +144,11 @@ mapping in review.
 
 **Names (G5).** A name has only ASCII letters, digits and underscores and does not start with a
 digit. It is neither `_` nor a word that is a strict or reserved keyword in any edition through
-2024, such as `async`, `gen` or `try`. No mapped expression of the mapping contains the name as a
+2024, such as `async`, `gen` or `try`. No mapped expression and no import contains the name as a
 word, even inside a literal. A word is a maximal run of letters, digits and underscores, by
 `char::is_alphanumeric`. A test function would otherwise hide an item with the same name from a
-glob import, and the expression would refer to the test. The check does not expand macros. An
+glob import, and the expression would refer to the test. An import such as `use self::name as other;`
+would do the same through an alias. The check does not expand macros. An
 invalid name is not also reported as a duplicate. The later declaration in inventory order is the
 duplicate.
 
@@ -211,7 +213,8 @@ Imports, test names and macros elsewhere in the crate cannot change what the gen
 
 In the other direction, a definition in the file hides an item of the same name from a glob import,
 and a mapped expression would then mean something else. The file defines only the tests and
-`tokimori_generated` next to the imports. G5 and G3 keep these names out of mapped expressions.
+`tokimori_generated` next to the imports. G5 and G3 keep these names out of mapped expressions and
+imports.
 
 ### Formatting
 
