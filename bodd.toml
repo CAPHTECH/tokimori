@@ -6,11 +6,13 @@ spec_paths = [
   "Cargo.lock",
   "bodd.toml",
   "src/lib.rs",
+  "src/mapping.rs",
   "src/xiryu.rs",
   "tests/",
   "tools/test_harness.py",
   "docs/checker.md",
   "docs/delivery.md",
+  "docs/mapping.md",
   "docs/spec-to-test.md",
   "docs/xiryu.md",
 ]
@@ -18,6 +20,7 @@ spec_paths = [
 [volatile]
 impl_paths = [
   "src/engine/",
+  "src/mapping/",
   "src/xiryu/",
 ]
 
