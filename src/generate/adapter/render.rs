@@ -458,7 +458,7 @@ fn describe<'a>(
 
 fn executions(property: &Property<'_>, scope: Scope) -> String {
     if matches!(property, Property::Reachable(_)) {
-        return "every finite path".to_string();
+        return "some finite path".to_string();
     }
     let terminal = match scope.terminal {
         TerminalSemantics::Stutter => "terminal states repeat",

@@ -20,7 +20,10 @@ use tokimori::generate::{generate, status, Status};
 #[path = "../tests/support/generate.rs"]
 mod inputs;
 
+#[cfg(feature = "xiryu")]
 const USAGE: &str = "usage: generate <worker|outbox|xiryu> [--check <file> | --write <file>]";
+#[cfg(not(feature = "xiryu"))]
+const USAGE: &str = "usage: generate <worker|outbox> [--check <file> | --write <file>] (`xiryu` needs --features generate,xiryu)";
 
 fn run(arguments: &[OsString]) -> Result<(), String> {
     let (name, action) = arguments.split_first().ok_or(USAGE)?;
