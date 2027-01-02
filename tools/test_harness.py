@@ -79,7 +79,9 @@ class HarnessTests(unittest.TestCase):
         if with_crate:
             for name in ("Cargo.toml", "README.md"):
                 shutil.copyfile(harness.ROOT / name, self.root / name)
-            shutil.copytree(harness.ROOT / "src", self.root / "src")
+            # The manifest names examples that need a feature, so Cargo requires their files.
+            for name in ("src", "examples"):
+                shutil.copytree(harness.ROOT / name, self.root / name)
         docs = self.root / "docs"
         docs.mkdir()
         path = docs / "delivery.md"

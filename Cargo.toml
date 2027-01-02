@@ -22,5 +22,9 @@ xiryu = []
 name = "tla"
 required-features = ["tla"]
 
+[[example]]
+name = "xiryu_fairness"
+required-features = ["xiryu"]
+
 [workspace]
 resolver = "2"
