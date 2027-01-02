@@ -1,11 +1,12 @@
 # Optional xiryu adapter
 
 Enable Tokimori's `xiryu` Cargo feature to export Rust counterexamples to xiryu's
-`state_machine` trace format and to check the inventory of reviewed test bindings.
-The feature is off by default. Both adapter functions work in memory and add no dependencies. Keeping the adapter in the same crate lets it use the public
+`state_machine` trace format, to check the inventory of reviewed test bindings, and to
+extract an inventory with fairness assumptions for the [shared mapping API](mapping.md).
+The feature is off by default. The adapter functions work in memory and add no dependencies. Keeping the adapter in the same crate lets it use the public
 witness types while avoiding a second package and release.
 
-See the [Rust module example](../src/xiryu.rs) for a complete call to both functions.
+See the [Rust module examples](../src/xiryu.rs) for complete calls.
 
 ## Export a lasso
 
@@ -105,10 +106,126 @@ The [conversion rules](spec-to-test.md) guide review of the recorded test,
 formula, observations, and assumptions.
 
 Other syntax is rejected, including assumptions, rules, fairness, other modes,
-other property forms, and multi-line declarations. The adapter checks the
+other property forms, and multi-line declarations. Use
+[extraction](#extract-a-fairness-aware-inventory) for a source with fairness. The adapter checks the
 inventory against the source text. xiryu validates the machine and its
 properties. Human review establishes that the recorded Rust tests, formulas,
 and observations reflect the declarations.
+
+## Extract a fairness-aware inventory
+
+Call `tokimori::xiryu::extract_inventory(&source)` to opt in to fairness. It returns a
+`mapping::Inventory`. Write a `mapping::Mapping` by hand from the reviewed specification and pass
+both to `mapping::validate`, which reports missing, duplicate, stale, ambiguous and unsupported
+items. See the [validation rules](mapping.md#rules). `validate_bindings` keeps the strict delivery
+profile and still rejects every fairness line.
+
+The profile is the one [above](#validate-a-binding-inventory), including its spacing, comment and
+annotation rules, with three more declarations. Header directives can appear anywhere, and a name can be used
+before the line that declares it.
+
+```text
+#: id: ID
+fair state == Name
+
+#: id: ID
+weak_fair Name
+
+#: id: ID
+strong_fair Name
+```
+
+### What each line becomes
+
+| Source line | Declaration ID | Meaning |
+|---|---|---|
+| `initial X` | `initial` | `Fact` with the role `initial` |
+| `transition T: X -> Y` | `T` | `Fact` with the role `transition` |
+| `inevitable state == X` | Annotation | `Property::Eventually(X)` |
+| `leads_to state == X -> state == Y` | Annotation | `Property::Response` with the trigger `X` and the response `Y` |
+| `fair state == X` | Annotation | `Assumption::Justice(X)` |
+| `weak_fair T` | Annotation | `Assumption::Weak(T)` |
+| `strong_fair T` | Annotation | `Assumption::Strong(T)` |
+
+Declarations follow the source order. Each has the line of its directive and the verbatim text of
+that line without the line ending. The source's `version` becomes the `revision`. The predicate
+name `X` stands for the observation `state == X`.
+
+- **Facts.** The initial state and every transition need a reviewed `FactBinding`. They decide
+  where a fair action is enabled, and the text of `strong_fair T` does not change when the edge of
+  `T` does. xiryu allows no ID annotation on these lines, so the adapter uses the fixed ID
+  `initial` and the unique transition name.
+- **Not listed.** `mode`, `steps` and `states` must be present but are not declarations. The
+  profile fixes the mode. `steps` bounds xiryu's search and not the executions. `states` only
+  declares names, which the adapter checks. An edit that changes only these lines leaves the
+  declarations as they were, so validation reports it only if `version` changes too. The adapter does
+  not compute the version. Supply a digest of the source text, or update the version with every edit.
+- **Coverage.** xiryu applies each fairness line to every property in the file, wherever it is
+  written. Each assumption therefore lists all property IDs in `applies_to`. Put a property that
+  needs other assumptions in another source. The inventory therefore grows with the number of
+  assumptions times the number of properties.
+- **Scope.** Every property has `TerminalSemantics::InfinitePathsOnly` and `Idling::AsModeled`.
+  xiryu's LTL excludes runs that end in deadlock and adds no waiting steps.
+- **Requirement IDs.** The profile has no annotation for them, so `requirement_ids` is empty. Record
+  them in the test binding.
+
+### Fairness correspondence
+
+| xiryu 0.15.0 | Rust | Condition on an infinite run |
+|---|---|---|
+| `fair state == X` | `Fairness::Justice(X)` | The state is `X` infinitely often. |
+| `weak_fair T` | `Fairness::Weak(T)` | If `T` is enabled from some point on, it is taken infinitely often. |
+| `strong_fair T` | `Fairness::Strong(T)` | If `T` is enabled infinitely often, it is taken infinitely often. |
+
+xiryu calls a transition enabled when its guard holds. In this profile the guard of
+`transition T: X -> Y` is `state == X`, and nothing else can block the step. `T` is therefore
+enabled exactly at `X`, as in Tokimori, where an action is enabled if it labels a real outgoing
+edge. Guards, `assume`, `rule` and extra variables could separate the two notions, so the profile
+excludes them. A transition is taken when the run uses it. Another transition between the same
+states does not count, which is also how xiryu's trace check reads a recorded run.
+
+Map each named transition to a Rust action that labels exactly that edge. A Rust action on several
+edges is enabled at more states and is taken by more steps than one xiryu transition. In the
+[delivery example](delivery.md#mapping-reviewed-by-a-human), `Finish` labels both `finish` and
+`finish_retry`, so `Fairness::Weak(Finish)` is not the counterpart of `weak_fair finish`. Give the
+model an action type that distinguishes the edges before you use fairness there. Validation
+compares only the Rust expressions in the mapping and cannot see this difference.
+
+### Forms that are refused
+
+Nothing outside the profile is dropped. An annotated declaration that starts with `inevitable`,
+`leads_to`, `eventually`, `always_eventually`, `never`, `invariant`, `forbid`, `fair`, `weak_fair`
+or `strong_fair` and has another form becomes `Meaning::Unsupported`. It keeps its ID, line and
+text, and it always fails `mapping::validate`. An unsupported property stays in `applies_to`.
+
+| Form | Why it has no mapping |
+|---|---|
+| `fair T` | Requires the transition itself to recur. Tokimori has justice for predicates only. |
+| `weak_fair E -> K`, `strong_fair E -> K` | `E` and `K` are formulas, not the enablement and occurrence of an action. |
+| `fair`, `inevitable` or `leads_to` over another expression | A predicate is a single state name. |
+| `eventually`, `always_eventually` | Raw forms of `inevitable` and `leads_to`. Use the domain forms. |
+| `never`, `invariant`, `forbid` | xiryu rejects safety properties in `ltl_complete`. Check them in a separate source with another mode. |
+
+A trailing comment or a missing space around `==` also makes a declaration unsupported.
+
+Any other line stops extraction, with or without an annotation, because it can change the model
+that the other declarations describe. This covers other modes, `assume`, `rule`, `init`,
+variables, `include`, guards, `*` as a source state, and unknown directives. A line with a carriage
+return outside its line ending, another control character except a tab, or a Unicode line or
+paragraph separator is refused too, because it can hide text from a reviewer.
+
+| `ExtractError` | Cause |
+|---|---|
+| `EmptySourceField` | The file or version is blank. |
+| `MissingDirective` | `mode`, `steps`, `states` or `initial` is absent. |
+| `UnsupportedLine` | The line is outside the profile, repeats a header, or is an annotation that is malformed or not directly above a property or fairness line. |
+| `NoProperties` | There is no property line of any form. |
+| `MissingDeclarationId` | A property or fairness line has no annotation. |
+| `DuplicateDeclarationId` | Two declarations have the same ID. Annotations, transition names and `initial` share one set. |
+| `UndeclaredState`, `UndeclaredTransition` | A supported line uses a name that the source does not declare. |
+
+Each error except the first two and `NoProperties` carries the one-based line. Extraction does not replace xiryu. For
+example, xiryu also rejects an annotation ID such as `E1`, `F1` or the name of a state.
 
 ## Align termination with xiryu
 
@@ -132,13 +249,23 @@ with `find_terminal`. Selecting an LTL policy leaves raw reachability intact.
 
 ## Compare a scheduler with explicit fairness
 
-The [`aligned_scheduler` test](../tests/fairness.rs) compares five checks of
-`F P` from `ready`. In Rust, `P` labels `done`, `Q` labels `never`, and
-`Action::Acquire(0)` represents `take`. The test supplies its assumptions
-to `check_fair` manually. The xiryu adapter's binding validator excludes
-this fairness syntax.
+The [`xiryu_fairness` example](../examples/xiryu_fairness.rs) extracts each specification below,
+turns the extracted assumptions into `Fairness` values through a reviewed name mapping, and checks
+a handwritten Rust model with `check_fair_with_options`. It needs Cargo only.
 
-Save the following as `scheduler.dsl`.
+```sh
+cargo run --example xiryu_fairness --features xiryu
+```
+
+The [cross-check](../tools/check_xiryu_fairness.py) runs the example, gives the same specifications
+to xiryu 0.15.0 and compares the results. Pass another executable with `--xiryu` or `XIRYU`.
+
+```sh
+python3 tools/check_xiryu_fairness.py
+```
+
+The `strong_take` case is this specification. The `none`, `weak_take`, `justice_done` and
+`justice_never` cases differ only in the fairness declaration.
 
 ```text
 mode ltl_complete
@@ -149,44 +276,59 @@ transition wait: ready -> busy
 transition back: busy -> ready
 transition take: ready -> done
 transition hold: done -> done
+#: id: A_TAKE
+strong_fair take
+#: id: R_DONE
 inevitable state == done
 ```
 
-Run the Rust test from the Tokimori checkout.
+Every row uses `mode ltl_complete` and `TerminalSemantics::InfinitePathsOnly`.
 
-```sh
-cargo test --test fairness aligned_scheduler -- --exact
-```
+| Case | Assumptions | `steps` | xiryu status (exit code) | Tokimori verdict |
+|---|---|---:|---|---|
+| `none` | None | 20 | `VIOLATION` (1) | `Violated` |
+| `weak_take` | `weak_fair take` | 20 | `VIOLATION` (1) | `Violated` |
+| `strong_take` | `strong_fair take` | 20 | `VERIFIED` (0) | `Holds` |
+| `justice_done` | `fair state == done` | 20 | `VERIFIED` (0) | `Holds` |
+| `justice_never` | `fair state == never` | 20 | `VACUOUS` (3) | `NoFairExecutions` |
+| `response`: `leads_to state == ready -> state == done` | `strong_fair take` | 20 | `VERIFIED` (0) | `Holds` |
+| `patient_none`: `wait` stays at `ready` | None | 20 | `VIOLATION` (1) | `Violated` |
+| `patient_weak`: `wait` stays at `ready` | `weak_fair take` | 20 | `VERIFIED` (0) | `Holds` |
+| `parallel`: `wait` and `rush` share an edge | `strong_fair wait`, `strong_fair rush` | 20 | `VIOLATION` (1) | `Violated` |
+| `terminal`: `done` has no transition | `strong_fair take` | 20 | `VACUOUS` (3) | `NoFairExecutions` |
+| `relapse_inevitable`: `busy`, `done`, then `ready` forever | None | 20 | `VERIFIED` (0) | `Holds` |
+| `relapse_response`: the same run with the property of `response` | None | 20 | `VIOLATION` (1) | `Violated` |
 
-With xiryu 0.15.0, check the baseline with the command below. To reproduce each
-other row, insert its directive on the line before `inevitable` in a separate
-copy of the file and run the same command with that file.
+The `wait`–`back` cycle enables `take` only at `ready` and never takes it. Strong fairness excludes
+this cycle and weak fairness does not. If `wait` stays at `ready`, `take` is always enabled and weak
+fairness is enough. In `justice_never`, the state `never` is unreachable. In `terminal`, strong
+fairness removes the only cycle, and the run that takes `take` ends. Both leave no eligible run,
+which is not a successful property. In the two `relapse` cases the only run visits `done` once. That
+satisfies `inevitable` and leaves the later `ready` unanswered, so the two property forms differ.
 
-```sh
-xiryu --version
-xiryu check --domain state_machine --json scheduler.dsl
-```
+For every case, the script checks the property's ID, declaration and extracted meaning. For each violation, the script also passes the Rust counterexample to `xiryu trace check`. xiryu
+must accept it as a fair run that violates the declared property. As a control, xiryu must reject
+the `weak_take` counterexample as an unfair lasso under `strong_fair take`.
 
-| xiryu directive | Rust assumptions | xiryu status (exit code) | Tokimori verdict |
+### Limits of the comparison
+
+`VERIFIED` and `Holds`, `VIOLATION` and `Violated`, and `VACUOUS` and `NoFairExecutions` correspond
+only if both searches are complete. Three more cases show results that the script records as not
+comparable. They repeat `strong_take` with other bounds.
+
+| Case | Bound | xiryu status (exit code) | Tokimori result |
 |---|---|---|---|
-| None | `&[]` | `VIOLATION` (1) | `Violated` |
-| `weak_fair take` | `&[Weak(TAKE)]` | `VIOLATION` (1) | `Violated` |
-| `strong_fair take` | `&[Strong(TAKE)]` | `VERIFIED` (0) | `Holds` |
-| `fair state == done` | `&[Justice(P)]` | `VERIFIED` (0) | `Holds` |
-| `fair state == never` | `&[Justice(Q)]` | `VACUOUS` (3) | `NoFairExecutions` |
+| `one_step` | `steps 1` | `VACUOUS` (3) | `Holds` |
+| `three_steps` | `steps 3` | `INCONCLUSIVE` (3) | `Holds` |
+| `rust_limit` | `steps 20`, one model state in Rust | `VERIFIED` (0) | `Err(CheckError::LimitExceeded)` |
 
-The `wait`–`back` cycle enables `take` only at `ready` and never takes it.
-Strong fairness excludes this cycle. Justice for `done` also excludes it, and
-both assumptions admit a run that takes `take` and repeats `hold`. Every
-reachable state has a successor, so the default Rust terminal policy and
-`InfinitePathsOnly` yield the same modeled infinite executions in this case.
+`VACUOUS` means that xiryu found no fair lasso with exactly `steps` transitions. It can miss a longer
+one, while `NoFairExecutions` covers every length. A larger bound can reveal a fair run, but another
+`VACUOUS` result does not establish that there is none. To conclude that, give an argument about the
+model, as above, or justify that the bound is complete for it.
 
-Inspect xiryu's `scope` for each result. The violations report one 20-step
-lasso. Both `VERIFIED` rows report unbounded scope over the fair runs of this
-specification, using the completeness bound of 20 steps. The `VACUOUS` row
-reports no fair lasso at 20 steps, with no property check. In this model
-`never` is unreachable by construction because it is neither initial nor
-the destination of a transition. That establishes why the two tools agree
-in this case. In general a bounded `VACUOUS` result may miss longer fair
-executions. Compare only after checking the source assumptions, enabled
-actions, termination, and reported scope. [Fairness-aware checks](checker.md#fairness-aware-checks)
+Read xiryu's `scope` and `unmodeled` fields with each status. The script prints both. `VERIFIED`
+reports an unbounded result over the fair runs and excludes runs that end in deadlock. A `VIOLATION`
+covers one lasso. In both tools fairness is assumed and not checked, and neither result says that
+the implementation follows the model. The agreement covers these small machines and is not a proof
+that the two checkers are equivalent. [Fairness-aware checks](checker.md#fairness-aware-checks)

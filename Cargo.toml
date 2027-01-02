@@ -17,5 +17,9 @@ all-features = true
 [features]
 xiryu = []
 
+[[example]]
+name = "xiryu_fairness"
+required-features = ["xiryu"]
+
 [workspace]
 resolver = "2"

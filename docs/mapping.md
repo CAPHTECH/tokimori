@@ -148,6 +148,30 @@ Subjects are written as ``field `name` ``, `` `list[index].field` `` for a `Row`
 `terminal policy`, `idling policy`, ``assumption `id` ``, ``target property `id` ``,
 ``predicate `name` `` and ``action `name` ``.
 
+## Adding an adapter
+
+An adapter turns one specification language into an `Inventory`. It can live in another crate,
+because it needs only the public types. The [standalone fixture](../tests/support/mapping.rs) and
+the [example](../examples/mapping.rs) build an inventory without any adapter.
+
+1. **Document a closed subset.** List the forms the adapter reads and what each one means. State the
+   language version and how you established the meaning.
+2. **Keep every declaration.** Return a located error for text that can change the model. Record a
+   selected declaration without an exact meaning as `Unsupported`. Never drop it or replace it with a
+   weaker one, such as weak fairness for strong fairness.
+3. **Keep provenance.** Copy IDs, lines and text from the source. Record requirement IDs only if the
+   source has them. Record facts that decide enablement, bounds or constants, so that a change makes
+   the review stale.
+4. **State the scope.** Decide from the language's semantics what happens at terminal states and
+   whether any state can repeat. List in `applies_to` every property that an assumption covers.
+5. **Run the shared controls.** Call `assert_shared_controls` from the fixture with an inventory you
+   extracted and a handwritten mapping. Add controls for the forms your subset refuses.
+6. **Compare with the original tool.** Use aligned satisfied, violated and empty cases. Record the
+   version, mode and bounds. Keep the tool optional for users.
+
+The [xiryu adapter](xiryu.md#extract-a-fairness-aware-inventory) follows these steps. Its
+[tests](../tests/xiryu_inventory.rs) compare its inventory with the standalone fixture.
+
 ## What still needs review
 
 Validation compares records. Review these points yourself.
