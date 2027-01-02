@@ -22,6 +22,10 @@ const SOURCE: Source<'static> = Source {
 pub fn standalone() -> (Inventory<'static>, Mapping<'static>) {
     let declaration = |id, line, text, meaning| Declaration {
         id,
+        requirement_ids: match id {
+            "R-LOST" => vec!["REQ-SAFETY", "REQ-PROGRESS"],
+            _ => vec![],
+        },
         location: Location {
             file: SOURCE.file,
             line,
@@ -106,7 +110,7 @@ pub fn standalone() -> (Inventory<'static>, Mapping<'static>) {
             },
             TestBinding {
                 declaration: reviewed(3),
-                requirement_ids: vec!["REQ-SAFETY", "REQ-PROGRESS"],
+                requirement_ids: vec!["REQ-PROGRESS", "REQ-SAFETY"],
                 test: "worker_is_never_lost",
                 property: Property::Never("lost"),
                 formula: "G !Lost",
@@ -132,13 +136,25 @@ pub fn rows<'a>(inventory: &Inventory<'a>, mapping: &Mapping<'a>) -> Vec<Row<'a>
         Err(diagnostics) => {
             assert!(!diagnostics.is_empty(), "an error lists its diagnostics");
             for diagnostic in &diagnostics {
-                // The location always comes from the inventory's first declaration with the ID.
-                let current = inventory
+                // A diagnostic that names one current declaration carries its location.
+                let mut named = inventory
                     .declarations
                     .iter()
-                    .find(|d| Some(d.id) == diagnostic.declaration);
-                if diagnostic.category != Category::Duplicate && diagnostic.declaration.is_some() {
-                    assert_eq!(diagnostic.location, current.map(|d| d.location));
+                    .filter(|d| Some(d.id) == diagnostic.declaration);
+                if let (Some(current), None) = (named.next(), named.next()) {
+                    assert_eq!(diagnostic.location, Some(current.location));
+                } else if diagnostic.declaration.is_none() {
+                    assert!(matches!(
+                        (diagnostic.subject, diagnostic.location),
+                        (_, None)
+                            | (
+                                Subject::Row {
+                                    list: "inventory.declarations",
+                                    ..
+                                },
+                                Some(_)
+                            )
+                    ));
                 }
             }
             diagnostics
@@ -179,8 +195,18 @@ pub fn assert_shared_controls<'a>(inventory: &Inventory<'a>, mapping: &Mapping<'
         [(Missing, Subject::Declaration, Some(property), None)]
     );
     // A declaration or a source that changed after review.
+    let other_than = |current: &str| {
+        if current == "earlier" {
+            "older"
+        } else {
+            "earlier"
+        }
+    };
     assert_eq!(
-        changed(&|m| m.tests[index].declaration.text = "an earlier wording"),
+        changed(&|m| {
+            let text = &mut m.tests[index].declaration.text;
+            *text = other_than(text);
+        }),
         [(Stale, Subject::Declaration, bound.0, bound.1)]
     );
     assert_eq!(
@@ -188,13 +214,11 @@ pub fn assert_shared_controls<'a>(inventory: &Inventory<'a>, mapping: &Mapping<'
         [(Stale, Subject::Declaration, bound.0, bound.1)]
     );
     assert_eq!(
-        changed(&|m| m.sources[0].revision = "an earlier revision"),
-        [(
-            Stale,
-            Subject::Source(inventory.sources[0].file),
-            None,
-            None
-        )]
+        changed(&|m| {
+            let revision = &mut m.sources[0].revision;
+            *revision = other_than(revision);
+        }),
+        [(Stale, Subject::Source(mapping.sources[0].file), None, None)]
     );
     // A dropped assumption.
     assert_eq!(
