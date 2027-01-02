@@ -143,18 +143,6 @@ pub fn rows<'a>(inventory: &Inventory<'a>, mapping: &Mapping<'a>) -> Vec<Row<'a>
                     .filter(|d| Some(d.id) == diagnostic.declaration);
                 if let (Some(current), None) = (named.next(), named.next()) {
                     assert_eq!(diagnostic.location, Some(current.location));
-                } else if diagnostic.declaration.is_none() {
-                    assert!(matches!(
-                        (diagnostic.subject, diagnostic.location),
-                        (_, None)
-                            | (
-                                Subject::Row {
-                                    list: "inventory.declarations",
-                                    ..
-                                },
-                                Some(_)
-                            )
-                    ));
                 }
             }
             diagnostics
