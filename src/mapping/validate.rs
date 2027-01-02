@@ -18,8 +18,10 @@ pub(super) fn display(diagnostic: &Diagnostic<'_>, f: &mut fmt::Formatter<'_>) -
     f.write_str(category_name(diagnostic.category))?;
     f.write_char(' ')?;
     match diagnostic.subject {
-        Subject::Field(name) => write!(f, "field `{name}`"),
-        Subject::Row { list, index, field } => write!(f, "`{list}[{index}].{field}`"),
+        Subject::Field(name) => write!(f, "field `{}`", OneLine(name)),
+        Subject::Row { list, index, field } => {
+            write!(f, "`{}[{index}].{}`", OneLine(list), OneLine(field))
+        }
         Subject::Source(file) => write!(f, "source `{}`", OneLine(file)),
         Subject::Declaration => f.write_str("declaration"),
         Subject::Binding => f.write_str("binding kind"),
@@ -57,7 +59,7 @@ fn category_name(category: Category) -> &'static str {
     }
 }
 
-/// Escapes control characters in caller-supplied text.
+/// Escapes control characters, so that any text stays on one line.
 struct OneLine<'a>(&'a str);
 
 impl fmt::Display for OneLine<'_> {
@@ -559,8 +561,7 @@ impl<'i, 'a> Validator<'i, 'a> {
             return;
         }
         self.repeated(named, |_| subject, context);
-        let recorded: HashSet<_> = present(recorded).collect();
-        if !recorded.is_empty() && recorded != present(named).collect() {
+        if !recorded.is_empty() && !same_set(recorded, named) {
             self.report(Category::Mismatched, subject, context);
         }
     }
@@ -571,6 +572,7 @@ impl<'i, 'a> Validator<'i, 'a> {
             .get(binding.declaration.id)
             .cloned()
             .unwrap_or_default();
+        let required: HashSet<_> = applicable.iter().copied().collect();
         let mut seen = HashSet::new();
         for id in present(&binding.assumptions) {
             let category = if !seen.insert(id) {
@@ -579,7 +581,7 @@ impl<'i, 'a> Validator<'i, 'a> {
                 match self.by_id.get(id).map(|declaration| &declaration.meaning) {
                     None => Category::Unknown,
                     Some(Meaning::Unsupported { .. }) => continue,
-                    Some(_) if applicable.contains(&id) => continue,
+                    Some(_) if required.contains(id) => continue,
                     Some(_) => Category::Mismatched,
                 }
             };
@@ -624,7 +626,7 @@ impl<'i, 'a> Validator<'i, 'a> {
             .map(|row| (Subject::Predicate(row.predicate), row.predicate, row.atom))
             .collect();
         let uses = self.uses(|subject| matches!(subject, Subject::Predicate(_)));
-        self.rows(&rows, &uses);
+        self.rows(&rows, &uses, &row_problems(&rows));
     }
 
     fn actions(&mut self, mappings: &[ActionMapping<'a>]) {
@@ -648,8 +650,9 @@ impl<'i, 'a> Validator<'i, 'a> {
             .map(|row| (Subject::Action(row.action), row.action, row.rust))
             .collect();
         let uses = self.uses(|subject| matches!(subject, Subject::Action(_)));
-        let ambiguous = self.rows(&rows, &uses);
-        self.shared_actions(&rows, &uses, ambiguous);
+        let problems = row_problems(&rows);
+        self.rows(&rows, &uses, &problems);
+        self.shared_actions(&rows, &uses, &problems);
     }
 
     /// Lists each declaration with each selected predicate or action that it uses.
@@ -668,28 +671,18 @@ impl<'i, 'a> Validator<'i, 'a> {
         uses
     }
 
-    /// Applies M11 and M12. Returns the subjects reported as ambiguous.
+    /// Applies M11 and M12.
     fn rows(
         &mut self,
         rows: &[Row<'a>],
         uses: &[(Subject<'a>, Context<'a>)],
-    ) -> HashSet<Subject<'a>> {
-        let mut expressions = HashMap::<_, Vec<_>>::new();
-        for &(subject, _, expression) in rows {
-            expressions.entry(subject).or_default().push(expression);
-        }
-        let mut ambiguous = HashSet::new();
+        problems: &HashMap<Subject<'a>, Option<Category>>,
+    ) {
         for &(subject, context) in uses {
-            let category = match expressions.get(&subject).map(Vec::as_slice) {
-                None => Category::Missing,
-                Some([_]) => continue,
-                Some(several) if differ(several) => {
-                    ambiguous.insert(subject);
-                    Category::Ambiguous
-                }
-                Some(_) => Category::Duplicate,
-            };
-            self.report(category, subject, context);
+            let problem = problems.get(&subject).copied();
+            if let Some(category) = problem.unwrap_or(Some(Category::Missing)) {
+                self.report(category, subject, context);
+            }
         }
 
         // An unsupported declaration may use any row.
@@ -698,7 +691,7 @@ impl<'i, 'a> Validator<'i, 'a> {
             .iter()
             .any(|declaration| matches!(declaration.meaning, Meaning::Unsupported { .. }))
         {
-            return ambiguous;
+            return;
         }
         let used: HashSet<_> = uses.iter().map(|(subject, _)| *subject).collect();
         for &(subject, name, _) in rows {
@@ -706,7 +699,6 @@ impl<'i, 'a> Validator<'i, 'a> {
                 self.report(Category::Unknown, subject, Context::default());
             }
         }
-        ambiguous
     }
 
     /// Applies M13. The first row with a Rust expression determines its source action. An action
@@ -715,17 +707,23 @@ impl<'i, 'a> Validator<'i, 'a> {
         &mut self,
         rows: &[Row<'a>],
         uses: &[(Subject<'a>, Context<'a>)],
-        mut ambiguous: HashSet<Subject<'a>>,
+        problems: &HashMap<Subject<'a>, Option<Category>>,
     ) {
+        let mut contexts = HashMap::<_, Vec<_>>::new();
+        for &(subject, context) in uses {
+            if problems.get(&subject) != Some(&Some(Category::Ambiguous)) {
+                contexts.entry(subject).or_default().push(context);
+            }
+        }
         let mut owners = HashMap::new();
         for &(subject, name, expression) in rows {
-            if blank(name) || blank(expression) {
+            if blank(name) || blank(expression) || *owners.entry(expression).or_insert(name) == name
+            {
                 continue;
             }
-            if *owners.entry(expression).or_insert(name) != name && ambiguous.insert(subject) {
-                for &(_, context) in uses.iter().filter(|(used, _)| *used == subject) {
-                    self.report(Category::Ambiguous, subject, context);
-                }
+            // Removing the contexts reports each action once.
+            for context in contexts.remove(&subject).unwrap_or_default() {
+                self.report(Category::Ambiguous, subject, context);
             }
         }
     }
@@ -746,6 +744,25 @@ fn present<'s, 'a>(values: &'s [&'a str]) -> impl Iterator<Item = &'a str> + 's 
 /// Compares two values. A blank value is reported as invalid and never disagrees.
 fn agree(left: &str, right: &str) -> bool {
     blank(left) || blank(right) || left == right
+}
+
+/// Classifies the rows of each subject. `None` means that there is exactly one row.
+fn row_problems<'a>(rows: &[Row<'a>]) -> HashMap<Subject<'a>, Option<Category>> {
+    let mut expressions = HashMap::<_, Vec<_>>::new();
+    for &(subject, _, expression) in rows {
+        expressions.entry(subject).or_default().push(expression);
+    }
+    expressions
+        .into_iter()
+        .map(|(subject, expressions)| {
+            let problem = match expressions.as_slice() {
+                [_] => None,
+                several if differ(several) => Some(Category::Ambiguous),
+                _ => Some(Category::Duplicate),
+            };
+            (subject, problem)
+        })
+        .collect()
 }
 
 /// Returns whether two nonblank values are different.
@@ -828,22 +845,27 @@ fn same_assumption(left: Assumption<'_>, right: Assumption<'_>) -> bool {
 }
 
 fn same_property(left: &Property<'_>, right: &Property<'_>) -> bool {
-    let (left_names, right_names) = (predicates(left), predicates(right));
-    match (left, right) {
+    let same_form = match (left, right) {
         (Property::Formula { text: left, .. }, Property::Formula { text: right, .. }) => {
-            // A list with a blank entry is already invalid and is not compared.
-            let incomplete = left_names
-                .iter()
-                .chain(&right_names)
-                .any(|name| blank(name));
-            agree(left, right) && (incomplete || left_names == right_names)
+            agree(left, right)
         }
-        _ => {
-            discriminant(left) == discriminant(right)
-                && left_names
-                    .iter()
-                    .zip(&right_names)
-                    .all(|(left, right)| agree(left, right))
-        }
-    }
+        _ => discriminant(left) == discriminant(right),
+    };
+    let (left, right) = (predicates(left), predicates(right));
+    same_form
+        && left.len() == right.len()
+        && left
+            .iter()
+            .zip(&right)
+            .all(|(left, right)| agree(left, right))
+}
+
+/// Compares two lists as sets. Each blank entry matches one entry missing from its own list.
+fn same_set(left: &[&str], right: &[&str]) -> bool {
+    let blanks = |values: &[&str]| values.iter().filter(|value| blank(value)).count();
+    let (left_blanks, right_blanks) = (blanks(left), blanks(right));
+    let left: HashSet<_> = present(left).collect();
+    let right: HashSet<_> = present(right).collect();
+    left.len() + left_blanks == right.len() + right_blanks
+        && left.difference(&right).count() <= right_blanks
 }
