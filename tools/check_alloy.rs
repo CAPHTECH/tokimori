@@ -9,7 +9,8 @@ use tokimori::alloy::{
 };
 use tokimori::mapping::{Idling, Meaning};
 use tokimori::{
-    atom, check_fair_with_options, CheckOptions, FairVerdict, Fairness, Lasso, TerminalSemantics,
+    atom, check_fair_with_options, CheckOptions, FairVerdict, Fairness, Lasso, Step,
+    TerminalSemantics,
 };
 
 #[path = "../../dispatch.rs"]
@@ -25,33 +26,25 @@ fn command<'a>(kind: &str, label: &'a str) -> Command<'a> {
     Command { kind, label }
 }
 
-/// Prints the meaning of the command's target and the text of every bound.
+/// Prints each declaration with its role, its property, its assumption or `Unsupported`.
 fn inventory(text: &str, command: Command<'_>) {
     let module = Module {
-        file: "dispatch.als",
+        file: "checked.als",
         revision: "checked",
         text,
     };
     let inventory = extract(&module, command, Idling::AtEveryState).expect("read the module");
-    let mut row = vec!["inventory".to_owned()];
-    let command = inventory
-        .declarations
-        .iter()
-        .position(|d| d.id == "$command");
-    for declaration in &inventory.declarations[command.expect("a command")..] {
-        row.push(declaration.text.replace('\n', " "));
+    for declaration in &inventory.declarations {
+        let meaning = match &declaration.meaning {
+            Meaning::Property { property, .. } => format!("{property:?}"),
+            Meaning::Assumption { assumption, .. } => format!("{assumption:?}"),
+            Meaning::Fact { role } => (*role).to_owned(),
+            Meaning::Unsupported { .. } => "Unsupported".to_owned(),
+        };
+        let text = declaration.text.replace('\n', " ");
+        println!("declaration\t{}\t{meaning}\t{text}", declaration.id);
     }
-    let properties = inventory
-        .declarations
-        .iter()
-        .filter_map(|d| match &d.meaning {
-            Meaning::Property { property, .. } => Some(format!("{property:?}")),
-            Meaning::Unsupported { .. } => Some("Unsupported".to_owned()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    row.push(properties.join("; "));
-    println!("{}", row.join("\t"));
+    println!("end");
 }
 
 /// Prints a lasso with the atoms that each part of a state stands for.
@@ -80,20 +73,23 @@ fn lasso(name: &str, lasso: &Lasso<State, Action>) {
 }
 
 fn trace(model: &Dispatch, instance: &Instance<'_>) {
-    let imported = |finish: Option<(usize, Action)>| {
+    let imported = |chosen: Option<(usize, Action)>| {
         import(
             model,
             instance.command,
             instance,
             |valuation| model.states(valuation),
-            |step| finish.and_then(|(at, action)| (at == step).then_some(action)),
+            |step| chosen.and_then(|(at, action)| (at == step).then_some(action)),
         )
     };
     let mut result = imported(None);
     if let Err(ImportError::AmbiguousStep { step }) = result {
         println!("ambiguous\t{step}");
         // The module does not identify the worker, so each answer must work.
-        assert!(imported(Some((step, Action::Finish(1)))).is_ok());
+        let other = Action::Finish(1);
+        let (Finding::Counterexample(found) | Finding::Example(found)) =
+            imported(Some((step, other))).expect("import with the other worker");
+        assert_eq!(found.path.steps[step], Step::Action(other));
         result = imported(Some((step, Action::Finish(0))));
     }
     match result.expect("import the trace") {

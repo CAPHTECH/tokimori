@@ -52,9 +52,10 @@ A token is a word, a number, `=>`, `->`, `..` or any other single character. The
 `extends`, `in`, `fact`, `pred`, `fun`, `assert`, `check`, `run`, `for`, `but`, `exactly`,
 `expect`, `steps`, `int` and `Int`.
 
-`Type` is any token sequence before the body's opening brace. Each `SigQual` occurs at most once,
+`Type` is any nonempty token sequence before the body's opening brace. Each `SigQual` occurs at most once,
 with at most one of `one`, `lone` and `some`. The comment forms `//`, `--` and `/* */` are
-accepted. Line endings are LF or CRLF. A name followed by `:` starts a new command, also after a
+accepted. Line endings are LF or CRLF. A CR without an LF is rejected everywhere, also in a comment,
+because Alloy ends a line there. A name followed by `:` starts a new command, also after a
 scope that ends with a number.
 
 Further rules apply.
@@ -65,7 +66,7 @@ Further rules apply.
 - A `check` names an assertion, a `run` names a predicate, and a scope names signatures of this
   module. Another name is an `UnknownName` error.
 - A scope has at most one entry for each signature, for `int` and for `steps`. A horizon has at
-  least one step, and a range does not decrease. The error names the first token of the entry.
+  least one step, so `0 steps` and `0..5 steps` are rejected, and a range does not decrease. The error names the first token of the entry.
 - The tokens `seq`, `String`, `$`, `"` and, outside comments, non-ASCII characters are rejected
   everywhere. `seq` and `String` have implicit bounds that the inventory would not show.
 
@@ -104,13 +105,52 @@ shows them with these fixed texts at the command's line.
 
 | Omitted | Text | Role |
 |---|---|---|
-| Every signature scope | `default: 3 for each top-level signature` | `default signature scope` |
+| Every signature scope | `default: 3 for each top-level signature without its own bound` | `default signature scope` |
 | `steps` | `default: 1..10 steps` | `default time horizon` |
 | `int` | `default: 4 int` | `default integer bitwidth` |
 
 Alloy applies the default of 3 only if the command has neither an overall number nor a signature
-entry. `for 5 steps` therefore has an explicit horizon and a default signature scope. The
-Analyzer rejects a command that bounds some top-level signatures and omits others.
+entry. `for 5 steps` therefore has an explicit horizon and a default signature scope. For a `var`
+signature, a scope limits the atoms that occur in the whole trace.
+
+### Effective signature scopes
+
+Alloy does not always use the numbers as written. The adapter reports `$scope` as `Unsupported`
+where the text does not show the effective scope. The rules follow the `ScopeComputer` of Alloy
+6.2.0.
+
+A signature has its own bound in these cases.
+
+- The scope has an entry for it.
+- It has `one` or `lone` and no `var`. Its bound is then 1.
+- It is `abstract`, it has extensions, and every direct extension has its own bound. The extensions
+  then determine its size.
+
+An overall number, or the default of 3, applies to each top-level signature without its own bound.
+An extension without its own bound has no limit besides its parent's. The scope is `Unsupported` in
+these cases.
+
+| Case | What Alloy does | Example |
+|---|---|---|
+| The extensions must have more atoms than the signature's number. An `exactly` entry requires its number, and a static `one` requires 1. | It raises the signature's scope. | `sig A {}` and `one sig B, C extends A {}` with `exactly 1 A` admit two atoms. |
+| An `abstract` signature has some direct extensions with their own bound and some without. | It can limit the remaining extension to the difference. | `abstract sig A {}`, `lone sig L extends A {}` and `sig B extends A {}` with `3` exclude three atoms of `B`. |
+| No number applies to a top-level signature without its own bound. | It rejects the command. | `sig A {}` and `sig B {}` with `2 A` |
+| An entry or `extends` names a signature declared with `in`, or `extends` is cyclic or names no signature of the module. | It rejects the module or the command. | `sig B in A {}` with `1 B` |
+
+The first rule applies at every level, and to the default of 3. It does not apply to a signature
+whose size its extensions determine. An enumeration such as `abstract sig A {}` with
+`one sig B, C, D, E extends A {}` is supported. It has four atoms under every scope.
+
+### Time horizon of a static command
+
+A command without anything that changes has no time horizon. Alloy rejects a `steps` entry for it and
+ignores the default. Alloy decides this from the `var` keyword and from the temporal operators in the
+formulas of the command and the facts. It does not follow calls.
+
+`$steps` is a `Fact` if some signature contains `var`, or if the target's body or a fact's body
+itself contains a temporal operator. Otherwise it is `Unsupported`, and a missing entry has the text
+`default: undetermined`. Every supported property contains a temporal operator, so this concerns
+only commands whose target is `Unsupported`.
 
 ### Dependencies
 
@@ -136,15 +176,16 @@ must have one of these forms. `=>` can replace `implies`.
 | `check` | `eventually P` | `Eventually(P)` |
 | `check` | `always eventually P` | `InfinitelyOften(P)` |
 | `check` | `always (P implies eventually Q)` | `Response { trigger: P, response: Q }` |
-| `run` | `eventually P`, if idling is `AtEveryState` and there is no justice fact | `Reachable(P)` |
+| `run` | `eventually P`, if idling is `AtEveryState` and every fact and signature is a `Fact` | `Reachable(P)` |
 
 Every other body is `Unsupported`. The parentheses matter. In Alloy, `always P implies eventually Q`
 means `(always P) implies (eventually Q)`.
 
 A `run` command asks for an infinite trace that satisfies the facts. `Reachable` asks for a finite
 path. They agree if every state can repeat, because any finite path can then continue forever. For
-another idling policy, or together with a fairness assumption, `run` has a different meaning and is
-`Unsupported`. A `run {}` command asks only whether the facts are consistent. It states no property
+another idling policy, `run` has a different meaning and is `Unsupported`. The same holds if some
+fact or signature is an `Assumption` or `Unsupported`, because it can exclude the trace that
+continues the path. A target with parameters needs a witness and is `Unsupported`. A `run {}` command asks only whether the facts are consistent. It states no property
 over the Rust model and is `Unsupported` too. You can still import the traces of an unsupported
 command.
 
@@ -153,17 +194,41 @@ command.
 | Body | Meaning |
 |---|---|
 | No temporal operator | `Fact` with role `initial constraint` |
-| `always P`, `always ( … )` or `always { … }`, where the operand's only temporal operators are `after` and the prime | `Fact` with role `step constraint` |
+| `always P`, `always ( … )` or `always { … }`, where the operand observes at most [one step](#one-step) | `Fact` with role `step constraint` |
 | `always eventually P` | `Assumption` `Justice(P)` that applies to the command's target |
 | Anything else | `Unsupported` |
 
-`P` follows the rule for properties, except that in the second row it can contain `after` and the
-prime. The parenthesized or braced operand must reach to the end of the body. Put an initial
+`P` follows the rule for properties, except that in the second row it can observe one step. The parenthesized or braced operand must reach to the end of the body. Put an initial
 condition and a step condition into separate facts. Alloy applies a fact without `always` to the
 first state only, and the role shows this.
 
-A signature with any temporal operator other than `after` and the prime is `Unsupported`. Alloy
-applies the constraints of a signature to every state.
+A signature that observes more than one step is `Unsupported`. Alloy applies the constraints of a
+signature to every state.
+
+#### One step
+
+A transition relates a state to the next one. A constraint such as `always (A'' = A)` relates a state
+to the one after the next. No set of transitions between the same states expresses it, so it is
+`Unsupported`. Alloy substitutes the arguments of a call and the values of `let`. With
+`pred p[x: set A] { some x' }`, the call `p[A']` therefore means `some A''`.
+
+The adapter does not resolve expressions. It accepts a text only if these rules exclude nesting. A
+text is *next-state* if it contains the prime or `after`, or mentions a next-state predicate or
+function.
+
+- It contains no other temporal operator.
+- Each prime directly follows a name, and the name is not a next-state function. Write `A' + B'` for
+  `(A + B)'`.
+- If it contains `after`, it contains nothing else that is next-state, and only one `after`. Put the
+  `after` into a predicate of its own to combine it.
+- A next-state text does not contain `let`.
+- A next-state predicate or function is not written after a dot. If it has parameters, its arguments
+  follow in square brackets. No bracket directly after the name or after another such bracket is
+  next-state.
+- Each next-state predicate or function that it mentions follows the same rules.
+
+The prime applies to the name before it and binds more tightly than every other operator, so
+`w.job'` is `w.(job')`.
 
 Alloy writes weak and strong fairness as implications between ordinary formulas, such as
 `(eventually always enabled) implies (always eventually taken)`. Nothing in the text shows that
@@ -193,7 +258,9 @@ in every state. Atom names identify atoms only within one trace. The Analyzer nu
 for each instance.
 
 The state mapping is a reviewed function from one valuation to Rust states. It must return exactly
-one. Return none for a valuation or an atom that the model does not represent. Review which
+one. Return none for a valuation or an atom that the model does not represent. The adapter checks that
+the tuples of a relation have one length, but it does not know the declared arity. Match the whole
+tuple, so that a missing or additional column does not pass. Review which
 relation each part of the Rust state comes from and which atom each Rust value stands for.
 
 A trace has no action names. For each pair of consecutive states, including the closing pair, the
@@ -217,7 +284,9 @@ separate step.
 
 The adapter does not parse a file format. Use the XML output of `alloy exec -t xml`. In version
 6.2.0 the JSON receipt does not contain the loop entry or the contents of subset signatures. One
-`instance` element stands for one state. The loop entry is `tracelength - looplength`. The script
+`instance` element stands for one state. The loop entry is `tracelength - looplength`. An atom is
+listed only under its most specific signature, and `parentID` names the signature that it extends. A
+complete valuation adds the atoms of every extension to its parents. The script
 [`check_alloy.py`](../tools/check_alloy.py) shows the conversion. It leaves out Alloy's built-in
 signatures and the `skolem` elements, which hold witnesses for quantifiers and are not part of the
 state.
@@ -273,8 +342,16 @@ python3 tools/check_alloy.py --jar path/to/org.alloytools.alloy.dist.jar
 ```
 
 `ALLOY_JAR` can replace `--jar`, and `--java` selects the Java executable. The script requires
-version 6.2.0. It fails on any other verdict, a missing or additional command, a difference between
-the extracted bounds and the Analyzer's, a trace that does not import, or a trace that does not show
-what its command claims.
+version 6.2.0. It compares these points and fails on any difference.
+
+- The Analyzer's results are the expected ones, and every command has a result.
+- The extracted command, scope, horizon and bitwidth agree with the Analyzer's, including the lower
+  bound of the horizon and the overall number.
+- Each trace imports with the expected states, loop entry and actions, including the closing one. It
+  shows what its command claims, and its cycle satisfies the justice fact if there is one.
+- The XML conversion yields the same relations as the Analyzer's text output for a module with
+  extensions.
+- Small modules confirm the rules above for effective scopes, nested steps, recurrence and static
+  commands.
 
 [Alloy 6 temporal semantics and scopes](https://alloytools.org/alloy6.html)

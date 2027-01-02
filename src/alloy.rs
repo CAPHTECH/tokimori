@@ -134,7 +134,8 @@ pub enum ExtractError<'a> {
 /// as `idling`.
 ///
 /// A property, fact or signature whose temporal meaning has no exact counterpart is listed as
-/// [`Meaning::Unsupported`](crate::mapping::Meaning::Unsupported). See the
+/// [`Meaning::Unsupported`](crate::mapping::Meaning::Unsupported). So are `$scope` and `$steps` if
+/// their text does not show the bound that Alloy uses. See the
 /// [rules](https://github.com/CAPHTECH/tokimori/blob/main/docs/alloy.md#meanings).
 ///
 /// # Errors

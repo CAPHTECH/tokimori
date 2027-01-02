@@ -28,6 +28,80 @@ NONE_IN_SCOPE = "no instance in scope"
 NO_MODELS = "no models in scope"
 FOUND = "instance"
 
+# Alloy lists an atom only under its most specific signature, at three levels here.
+HIERARCHY = """
+abstract sig Node {}
+sig Plain extends Node { var link: lone Node, mark: Node -> Mark }
+sig Leaf extends Plain {}
+one sig Root extends Node {}
+abstract var sig Mark {}
+var sig Live, Dead extends Mark {}
+var sig Seen in Node {}
+sig Both in Plain + Root {}
+fact Start { some Leaf and some Plain - Leaf and some link and some mark and some Both }
+fact Change { always (Live' != Live and some Live and some Dead and Seen' != Seen and link' != link) }
+hierarchy: run {} for 4 but 4 steps
+"""
+
+
+@dataclass(frozen=True)
+class Probe:
+    """A rule of the adapter guide, the Analyzer's results that support it, and the adapter's answer."""
+    name: str
+    text: str
+    found: dict
+    command: tuple = None
+    meanings: dict = None
+
+
+PROBES = (
+    Probe("raised scope",
+          "sig A {} one sig B, C extends A {} pred P { #A = 1 } assert S { always P }\ncheck S for exactly 1 A",
+          {"S": True}, ("check", "S"), {"$scope": "Unsupported"}),
+    Probe("raised default",
+          "sig A {} one sig B, C, D, E extends A {}\nx: run { #A = 4 }",
+          {"x": True}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("difference of an abstract signature",
+          "abstract sig A {} lone sig L extends A {} sig B extends A {}\n"
+          "x: run { no L and #B = 3 } for 3\ny: run { no L and #B = 2 } for 3",
+          {"x": False, "y": True}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("enumeration",
+          "abstract sig A {} one sig B, C, D, E extends A {}\nx: run { #A = 4 } for 2\ny: run { #A != 4 } for 7",
+          {"x": True, "y": False}, ("run", "x"), {"$scope": "signature scope"}),
+    Probe("partial scope",
+          "sig A {} one sig B {}\nx: run { #A = 2 } for 2 A\ny: run { #A = 3 or #B != 1 } for 2 A",
+          {"x": True, "y": False}, ("run", "x"), {"$scope": "signature scope"}),
+    Probe("default scope and bitwidth",
+          "sig A {} x: run { #A = 3 }\ny: run { #A = 4 }\nz: run { some i: Int | i = 7 }\nw: run { some i: Int | i > 7 }",
+          {"x": True, "y": False, "z": True, "w": False}, ("run", "x"),
+          {"$scope": "default signature scope", "$int": "default integer bitwidth"}),
+    Probe("nested step",
+          "var sig A {} pred P { some A } fact Start { no A } fact Alternate { always (A'' = A) }\n"
+          "x: run { eventually P }\ny: run { eventually (P and after P) }",
+          {"x": True, "y": False}, ("run", "x"), {"Alternate": "Unsupported", "x": "Unsupported"}),
+    Probe("substitution and precedence",
+          "sig T { var n: lone T } var sig A in T {}\n"
+          "pred p[x: set T] { some x' } fun f[x: set T]: set T { x' } pred q[x: set T] { after some x }\n"
+          "prime: check { all t: T | t.n'.n' = t.(n').(n') }\nunion: check { A + T.n' = (A + T.n)' }\n"
+          "call: check { p[A'] iff some A'' }\nfunction: check { f[A'] = A'' }\nlater: check { q[A'] iff some A'' }\n"
+          "dot: check { A'.p iff some A'' }\nbound: check { let x = A' | (some x' iff some A'') }\n"
+          "rigid: check { all x: A' | x' = x }",
+          {"prime": False, "union": True, "call": False, "function": False, "later": False, "dot": False,
+           "bound": False, "rigid": False}),
+    Probe("recurrence excludes an example",
+          "var sig A {} pred P { some A } pred Q { no A }\n"
+          "fact Lock { always (A' = A) } fact J { always eventually (Q) }\nx: run { eventually P }\ny: run {}",
+          {"x": False, "y": True}, ("run", "x"), {"J": "Unsupported", "x": "Unsupported"}),
+    Probe("static command",
+          "sig A {} pred T { always some A } fact F { T } x: run { some A }",
+          {"x": True}, ("run", "x"), {"$steps": "Unsupported"}),
+    Probe("default horizon",
+          "sig A { var f: lone A } x: run { some A }",
+          {"x": True}, ("run", "x"), {"$steps": "default time horizon"}),
+)
+# The bounds that the Analyzer reports for the last two probes.
+HORIZONS = {"static command": (-1, -1), "default horizon": (1, 10)}
+
 ONE_HOLDER = 'Always("Exclusive")'
 DELIVERED = 'Response { trigger: "Taken", response: "Delivered" }'
 REACHED = 'Reachable("Delivered")'
@@ -56,6 +130,7 @@ class Trace:
     loop_start: int
     states: list
     atoms: list
+    horizon: tuple
 
     def position(self, index):
         cycle = len(self.states) - self.loop_start
@@ -64,6 +139,9 @@ class Trace:
     def future(self, index):
         """Every distinct position at or after an index of the infinite word."""
         return {self.position(i) for i in range(index, index + 2 * len(self.states))}
+
+    def cycle(self):
+        return self.future(self.loop_start)
 
     def held(self, index):
         return self.states[self.position(index)]["Worker.job"][1]
@@ -90,12 +168,32 @@ def delivered(trace):
 
 
 def recurs(trace):
-    cycle = trace.future(trace.loop_start)
-    return any(trace.held(i) for i in cycle) and any(trace.done(i) for i in cycle)
+    return any(trace.held(i) for i in trace.cycle()) and any(trace.done(i) for i in trace.cycle())
 
 
 def handed_over(trace):
     return any(not trace.exclusive(i) and trace.done(i + 1) for i in trace.future(0))
+
+
+def returns_to_idle(trace):
+    return any(not trace.held(i) for i in trace.cycle())
+
+
+def possible_actions(trace, index):
+    """Derive the Rust actions between two states from the valuations and the module's events."""
+    number = {atom: int(atom.partition("$")[2]) for atom in trace.atoms}
+    held, after = set(trace.held(index)), set(trace.held(index + 1))
+    done, done_after = set(trace.done(index)), set(trace.done(index + 1))
+    actions = ["Wait"] if (held, done) == (after, done_after) else []
+    if held < after and len(after - held) == 1:
+        (worker, job), = after - held
+        name = "Recall" if (job,) in done else "Take"
+        if worker not in {other for other, _ in held} and done_after == done - {(job,)}:
+            actions.append(f"{name}({number[worker]}, {number[job]})")
+    for worker, job in sorted(held):
+        if after == {row for row in held if row[1] != job} and done_after == done | {(job,)}:
+            actions.append(f"Finish({number[worker]})")
+    return actions
 
 
 CLAIMS = (
@@ -152,27 +250,61 @@ def read_trace(path, context):
             if sig.get("label") in BUILTIN:
                 continue
             atoms = [(atom.get("label"),) for atom in sig.findall("atom")]
-            state[names[sig.get("ID")]] = (sig.get("var") == "yes", sorted(atoms))
+            state[names[sig.get("ID")]] = (sig.get("var") == "yes", atoms)
+        # An atom is listed only under its most specific signature.
+        parents = {sig.get("ID"): sig.get("parentID") for sig in instance.findall("sig")}
+        for child in names:
+            direct = [(atom.get("label"),) for atom in instance.findall(f"sig[@ID='{child}']/atom")]
+            parent = parents[child]
+            while parent is not None:
+                if names[parent] in state:
+                    state[names[parent]][1].extend(direct)
+                parent = parents.get(parent)
+        for _, atoms in state.values():
+            atoms.sort()
         for field in instance.findall("field"):
             tuples = [tuple(atom.get("label") for atom in item.findall("atom")) for item in field.findall("tuple")]
             state[f'{names[field.get("parentID")]}.{field.get("label")}'] = (field.get("var") == "yes", sorted(tuples))
         states.append(state)
     atoms = sorted({atom for state in states for _, tuples in state.values() for item in tuples for atom in item})
-    return Trace(length - cycle, states, atoms)
+    horizon = tuple(int(instances[0].get(name)) for name in ("mintrace", "maxtrace"))
+    return Trace(length - cycle, states, atoms, horizon)
 
 
-def analyze(alloy, directory, variant):
-    """Run every command of a variant. Return the receipt rows and the traces that were found."""
-    path = directory / f"{variant}.als"
-    path.write_text((EXAMPLE / "dispatch.als").read_text() + VARIANTS[variant])
-    output = directory / f"{variant}-output"
-    result = run_command([*alloy, "exec", "--quiet", "--type", "xml", "--command", "*",
+def read_text(path):
+    """Read the relations of each state and the loop entry from the Analyzer's text output."""
+    states, loop = [], None
+    for line in path.read_text().splitlines():
+        if line.startswith("------State "):
+            if "(loop)" in line:
+                loop = len(states)
+            states.append({})
+        elif line.startswith("this/"):
+            name, _, tuples = line.removeprefix("this/").partition("=")
+            rows = tuples.strip("{}")
+            states[-1][name.replace("<:", ".")] = sorted(
+                tuple(row.split("->")) for row in rows.split(", ") if row)
+    return loop, states
+
+
+def execute(alloy, directory, name, text, output_type="xml"):
+    """Run every command of a module. Return the receipt rows and the output directory."""
+    path = directory / f"{name}.als"
+    path.write_text(text)
+    output = directory / f"{name}-{output_type}"
+    result = run_command([*alloy, "exec", "--quiet", "--type", output_type, "--command", "*",
                           "--output", str(output), str(path)])
-    require(result.returncode == 0, variant, f"Alloy exit {result.returncode}: {result.stderr.strip()}")
+    require(result.returncode == 0, name, f"Alloy exit {result.returncode}: {result.stderr.strip()}")
     try:
         commands = json.loads((output / "receipt.json").read_text())["commands"]
     except (OSError, ValueError, KeyError) as error:
-        raise Failure(f"{variant}: invalid Alloy receipt: {error}\n{result.stderr.strip()}") from error
+        raise Failure(f"{name}: invalid Alloy receipt: {error}\n{result.stderr.strip()}") from error
+    return commands, output
+
+
+def analyze(alloy, directory, variant):
+    """Run a variant of the example. Return the receipt rows and the traces that were found."""
+    commands, output = execute(alloy, directory, variant, (EXAMPLE / "dispatch.als").read_text() + VARIANTS[variant])
     expected = {claim.label: claim.kind for claim in CLAIMS}
     require({name: row.get("type") for name, row in commands.items()} == expected,
             variant, f"expected commands {expected}, got {sorted(commands)}")
@@ -184,6 +316,34 @@ def analyze(alloy, directory, variant):
     found = {name for name, row in commands.items() if row.get("solution")}
     require(found == set(traces), variant, f"solutions {sorted(found)} but traces {sorted(traces)}")
     return commands, traces
+
+
+def check_conversion(alloy, directory):
+    """Compare the XML conversion with the Analyzer's text output for a module with extensions."""
+    _, output = execute(alloy, directory, "hierarchy", HIERARCHY)
+    _, text = execute(alloy, directory, "hierarchy", HIERARCHY, "text")
+    trace = read_trace(output / "hierarchy-solution-0.xml", "hierarchy")
+    loop, states = read_text(text / "hierarchy-solution-0.txt")
+    converted = [{name: tuples for name, (_, tuples) in state.items()} for state in trace.states]
+    require(trace.loop_start == loop and converted == states, "hierarchy",
+            f"converted {trace.loop_start}, {converted}, but the Analyzer shows {loop}, {states}")
+    for parent, children in (("Node", ("Plain", "Root")), ("Plain", ("Leaf",)), ("Mark", ("Live", "Dead"))):
+        for state in converted:
+            require(all(state[child] and set(state[child]) < set(state[parent]) for child in children),
+                    "hierarchy", f"{parent} does not extend beyond {children} in {state}")
+
+
+def probe(alloy, directory, index):
+    """Run a probe. Return the input line for the adapter, if the probe has an expected answer."""
+    case = PROBES[index]
+    name = f"probe{index}"
+    commands, output = execute(alloy, directory, name, case.text + "\n")
+    found = {label: bool(row.get("solution")) for label, row in commands.items()}
+    require(found == case.found, case.name, f"expected {case.found}, got {found}")
+    if case.name in HORIZONS:
+        trace = read_trace(output / f"{case.command[1]}-solution-0.xml", case.name)
+        require(trace.horizon == HORIZONS[case.name], case.name, f"unexpected horizon {trace.horizon}")
+    return [["inventory", str(directory / f"{name}.als"), *case.command]] if case.command else []
 
 
 def bounds(row):
@@ -236,29 +396,52 @@ def consume(directory, requests):
     return iter([line.split("\t") for line in result.stdout.splitlines()])
 
 
-def check_inventory(context, claim, variant, row, receipt):
-    require(len(row) == 6 and row[0] == "inventory", context, f"expected an inventory, got {row}")
-    _, command, scope, steps, bitwidth, meanings = row
-    source = receipt["source"].replace("\n", " ")
-    require(command == source, context, f"extracted command {command}, Analyzer read {source}")
+def read_inventory(context, rows):
+    declarations = {}
+    for row in rows:
+        if row == ["end"]:
+            return declarations
+        require(len(row) == 4 and row[0] == "declaration", context, f"expected a declaration, got {row}")
+        _, name, meaning, text = row
+        require(name not in declarations, context, f"repeated declaration {name}")
+        declarations[name] = (meaning, text)
+    raise Failure(f"{context}: the inventory ends too early")
+
+
+def check_inventory(context, claim, variant, inventory, receipt, trace):
     workers = f"exactly {claim.workers} Worker"
-    require(receipt.get("scopes") == ["exactly 1 Job", workers], context, f"wrong scopes {receipt.get('scopes')}")
-    require(scope == f"exactly 1 Job, {workers}, {claim.steps} steps", context, f"wrong scope text {scope}")
-    require(receipt["maxprefix"] == claim.steps and steps == f"{claim.steps} steps", context, f"wrong horizon {steps}")
-    require(f"default: {receipt['bitwidth']} int" == bitwidth, context, f"wrong bitwidth {bitwidth}")
-    expected = claim.property
-    if expected == REACHED and variant == "fair":
-        expected = UNSUPPORTED
-    require(meanings == expected, context, f"expected {expected}, got {meanings}")
+    # `N steps` has no explicit lower bound, and no command has an overall number.
+    expected = [4, claim.steps, -1, -1, ["exactly 1 Job", workers]]
+    require(bounds(receipt) == expected, context, f"the Analyzer used {bounds(receipt)}, expected {expected}")
+    if trace is not None:
+        require(trace.horizon == (1, claim.steps), context, f"the Analyzer used the horizon {trace.horizon}")
+    command = "check command" if claim.kind == "check" else "run command"
+    texts = {
+        "$command": (command, receipt["source"].replace("\n", " ")),
+        "$scope": ("signature scope", f"exactly 1 Job, {workers}, {claim.steps} steps"),
+        "$steps": ("time horizon", f"{claim.steps} steps"),
+        "$int": ("default integer bitwidth", "default: 4 int"),
+    }
+    for name, expected in texts.items():
+        require(inventory.get(name) == expected, context, f"expected {name} {expected}, got {inventory.get(name)}")
+    target = claim.assertion or claim.label
+    property = UNSUPPORTED if claim.property == REACHED and variant == "fair" else claim.property
+    meaning = inventory.get(target, (None,))[0]
+    require(meaning == property, context, f"expected {property}, got {meaning}")
+    fairness = inventory.get("ReturnToIdle", (None,))[0]
+    require(fairness == ('Justice("Idle")' if variant == "fair" else None), context, f"wrong fairness {fairness}")
 
 
-def check_trace(context, claim, trace, rows):
+def check_trace(context, claim, variant, trace, rows):
     """Compare the imported lasso with the trace. Return whether a step was ambiguous."""
     row = next(rows, [])
     ambiguous = row[:1] == ["ambiguous"]
+    possible = [possible_actions(trace, index) for index in range(len(trace.states))]
+    first = next((index for index, actions in enumerate(possible) if len(actions) != 1), None)
+    require(all(possible), context, f"a step has no action: {possible}")
+    require(row == ["ambiguous", str(first)] if first is not None else not ambiguous,
+            context, f"the actions {possible} do not agree with {row}")
     if ambiguous:
-        step = int(row[1])
-        require(not trace.exclusive(step) and trace.done(step + 1), context, f"step {step} is not ambiguous")
         row = next(rows, [])
     kind = "counterexample" if claim.kind == "check" else "example"
     require(len(row) == 4 and row[0] == kind, context, f"expected a {kind}, got {row}")
@@ -268,6 +451,10 @@ def check_trace(context, claim, trace, rows):
     ]
     require(int(row[1]) == trace.loop_start, context, f"loop entry {row[1]}, expected {trace.loop_start}")
     require(row[2].split("|") == [*words, words[trace.loop_start]], context, f"imported states {row[2]}")
+    # The evidence names worker 0, which is the first possibility. The last step closes the cycle.
+    actions = "[" + ", ".join(f"Action({actions[0]})" for actions in possible) + "]"
+    require(row[3] == actions, context, f"imported steps {row[3]}, expected {actions}")
+    require(variant != "fair" or returns_to_idle(trace), context, "the cycle violates the justice fact")
     require(claim.shows is None or claim.shows(trace), context, "the trace does not show what the command claims")
     return ambiguous
 
@@ -281,16 +468,21 @@ def check(alloy, directory):
         commands, traces = analyze(alloy, directory, variant)
         for claim in CLAIMS:
             cases.append((variant, claim, commands, traces))
-    rows = consume(directory, [
+    check_conversion(alloy, directory)
+    lines = [
         line for variant, claim, _, traces in cases
         for line in request(directory, variant, claim, traces.get(claim.label))
-    ])
+    ]
+    for index in range(len(PROBES)):
+        lines += probe(alloy, directory, index)
+    rows = consume(directory, lines)
     ambiguous = set()
     imported = 0
     for variant, claim, commands, traces in cases:
         context = f"{variant}/{claim.label}"
         result = classify(claim, commands, traces)
-        check_inventory(context, claim, variant, next(rows, []), commands[claim.label])
+        check_inventory(context, claim, variant, read_inventory(context, rows),
+                        commands[claim.label], traces.get(claim.label))
         if variant == "contradictory":
             expected, verdict = (NO_MODELS if claim.kind == "check" else NONE_IN_SCOPE), None
         else:
@@ -301,9 +493,15 @@ def check(alloy, directory):
             require(row == ["verdict", verdict], context, f"expected Rust verdict {verdict}, got {row}")
         if result == FOUND:
             imported += 1
-            if check_trace(context, claim, traces[claim.label], rows):
+            if check_trace(context, claim, variant, traces[claim.label], rows):
                 ambiguous.add(context)
         print(f"{context}: Analyzer {result}" + (f", Tokimori {verdict}" if verdict else ""))
+    for case in PROBES:
+        if case.command:
+            inventory = read_inventory(case.name, rows)
+            meanings = {name: inventory.get(name, (None,))[0] for name in case.meanings}
+            require(meanings == case.meanings, case.name, f"expected {case.meanings}, got {meanings}")
+        print(f"Probe {case.name}: as documented")
     require(next(rows, None) is None, "Tokimori", "additional output")
     require({"base/handover", "fair/handover"} <= ambiguous, "handover", f"expected an ambiguous step, got {ambiguous}")
     print(f"Commands: {len(cases)}, traces imported and replayed: {imported}, "

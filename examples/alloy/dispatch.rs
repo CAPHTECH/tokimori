@@ -110,31 +110,34 @@ impl Dispatch {
     }
 
     fn state(&self, valuation: &Valuation<'_>) -> Option<State> {
+        let workers = WORKERS.get(..self.workers)?;
+        let jobs = JOBS.get(..self.jobs)?;
+        // The atoms of a signature, whose tuples have exactly one column.
         let atoms = |name| -> Option<Vec<&str>> {
-            let mut atoms = valuation
-                .get(name)?
-                .tuples
-                .iter()
-                .map(|tuple| tuple[0])
-                .collect::<Vec<_>>();
+            let tuples = valuation.get(name)?.tuples.iter();
+            let mut atoms = tuples
+                .map(|tuple| match tuple[..] {
+                    [atom] => Some(atom),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
             atoms.sort_unstable();
             Some(atoms)
         };
-        if valuation.relations.len() != 4
-            || atoms("Worker")? != WORKERS.get(..self.workers)?
-            || atoms("Job")? != JOBS.get(..self.jobs)?
-        {
+        if valuation.relations.len() != 4 || atoms("Worker")? != workers || atoms("Job")? != jobs {
             return None;
         }
-        let worker = |atom| WORKERS.iter().position(|name| *name == atom);
-        let job = |atom| JOBS.iter().position(|name| *name == atom);
+        let worker = |atom| workers.iter().position(|name| *name == atom);
+        let job = |atom| jobs.iter().position(|name| *name == atom);
         let mut state = State {
             held: vec![None; self.workers],
             done: vec![false; self.jobs],
         };
         for tuple in &valuation.get("Worker.job")?.tuples {
-            let held = &mut state.held[worker(tuple[0])?];
-            if held.replace(job(tuple[1])?).is_some() {
+            let [holder, held] = tuple[..] else {
+                return None;
+            };
+            if state.held[worker(holder)?].replace(job(held)?).is_some() {
                 return None;
             }
         }

@@ -187,7 +187,7 @@ fn changed_bounds_make_the_review_stale() {
 
 #[test]
 fn bounds_are_recorded_with_visible_defaults() {
-    const SCOPE: &str = "default: 3 for each top-level signature";
+    const SCOPE: &str = "default: 3 for each top-level signature without its own bound";
     const STEPS: &str = "default: 1..10 steps";
     const INT: &str = "default: 4 int";
     for (bounds, scope, steps, int) in [
@@ -245,6 +245,130 @@ fn bounds_are_recorded_with_visible_defaults() {
     }
 }
 
+/// The expected sizes come from Alloy 6.2.0. `tools/check_alloy.py` repeats the main cases.
+#[test]
+fn a_scope_is_recorded_only_if_it_is_effective() {
+    let unsupported = [
+        // Mandatory extensions raise the scope of their parent, at every level.
+        ("sig A {} one sig B, C extends A {}", " for exactly 1 A"),
+        ("sig A {} one sig B, C, D, E extends A {}", ""),
+        ("sig A {} one sig B, C extends A {}", " for 1"),
+        ("sig A {} one sig B, C extends A {}", " for 1 but 5 steps"),
+        ("sig A {} sig B extends A {}", " for 2 A, exactly 3 B"),
+        (
+            "sig A {} sig B, C extends A {}",
+            " for 1 but exactly 2 B, exactly 2 C",
+        ),
+        ("sig A {} sig M extends A {} one sig B, C extends M {}", " for 1"),
+        (
+            "sig A {} abstract sig M extends A {} one sig X, Y, Z extends M {}",
+            " for 2",
+        ),
+        ("abstract sig A {} sig B extends A {}", " for 1 A, exactly 2 B"),
+        // An abstract signature leaves a difference to its remaining extension.
+        (
+            "abstract sig A {} lone sig L extends A {} sig B extends A {}",
+            " for 3",
+        ),
+        ("abstract sig A {} sig B, C extends A {}", " for 3 but 1 B"),
+        ("abstract sig A {} one sig L extends A {} sig B extends A {}", ""),
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig X, Y extends M {} sig B extends A {}",
+            " for 3",
+        ),
+        // The Analyzer rejects these.
+        ("sig A {} sig B {}", " for 2 A"),
+        ("sig A {} sig B in A {}", " for 3 but 1 B"),
+        ("sig A {} sig B in A {} sig C extends B {}", " for 3"),
+        ("sig A extends B {} sig B extends A {}", " for 3"),
+        ("sig A {} sig B extends Missing {}", " for 3"),
+    ];
+    let supported = [
+        ("sig A {} sig B {}", " for 3 but 2 A"),
+        ("sig A {} sig B in A {}", " for 2"),
+        ("sig A {} one sig B {} lone sig C {}", " for 2 A"),
+        ("sig A {} one sig B, C extends A {}", " for 2"),
+        ("sig A {} one sig B, C, D extends A {}", ""),
+        ("sig A {} lone sig L extends A {} sig B extends A {}", " for 1"),
+        ("sig A {} sig B, C extends A {}", " for 2 but exactly 1 B"),
+        ("sig A {} sig B extends A {}", " for 2 A, 3 B"),
+        ("abstract sig A {} sig B, C extends A {}", " for 2"),
+        // The extensions alone determine the size of an enumeration.
+        ("abstract sig A {} one sig B, C, D, E extends A {}", ""),
+        ("abstract sig A {} one sig B, C, D, E extends A {}", " for 2"),
+        ("abstract sig A {} sig B, C extends A {}", " for 2 B, 2 C"),
+        (
+            "abstract sig A {} abstract sig M extends A {} one sig X, Y extends M {} one sig Z extends A {}",
+            " for 1",
+        ),
+    ];
+    let scope_of = |signatures: &str, bounds: &str| {
+        let text = format!(
+            "{signatures}\npred P {{ some A }}\nassert S {{ always P }}\ncheck S{bounds}\n"
+        );
+        let inventory = read(&text, check("S"), Idling::AsModeled);
+        let scope = find(&inventory, "$scope");
+        match scope.meaning {
+            Meaning::Fact { .. } => true,
+            ref other => {
+                assert!(is_unsupported(other));
+                false
+            }
+        }
+    };
+    for (signatures, bounds) in unsupported {
+        assert!(!scope_of(signatures, bounds), "{signatures}{bounds}");
+    }
+    for (signatures, bounds) in supported {
+        assert!(scope_of(signatures, bounds), "{signatures}{bounds}");
+    }
+}
+
+/// Alloy 6.2.0 rejects a horizon for a static command and reports none for the default.
+#[test]
+fn a_static_command_has_no_recorded_horizon() {
+    let steps = |text: &str| {
+        let inventory = read(text, run("x"), Idling::AsModeled);
+        let steps = find(&inventory, "$steps");
+        (steps.text.to_owned(), is_unsupported(&steps.meaning))
+    };
+    for (text, expected) in [
+        ("sig A {} x: run { some A }", "default: undetermined"),
+        ("sig A {} x: run { some A } for 3 but 5 steps", "5 steps"),
+        // Alloy does not follow the call when it decides whether the command is static.
+        (
+            "sig A {} pred T { always some A } fact F { T } x: run { some A } for 2 steps",
+            "2 steps",
+        ),
+        (
+            "sig A {} assert T { always some A } x: run { some A }",
+            "default: undetermined",
+        ),
+    ] {
+        assert_eq!(steps(text), (expected.to_owned(), true), "{text}");
+    }
+    for (text, expected) in [
+        (
+            "sig A {} x: run { eventually some A }",
+            "default: 1..10 steps",
+        ),
+        (
+            "sig A { var f: lone A } x: run { some A } for 2 steps",
+            "2 steps",
+        ),
+        (
+            "sig A {} fact F { always some A } x: run { some A }",
+            "default: 1..10 steps",
+        ),
+        (
+            "sig A {} pred T { eventually some A } x: run T",
+            "default: 1..10 steps",
+        ),
+    ] {
+        assert_eq!(steps(text), (expected.to_owned(), false), "{text}");
+    }
+}
+
 /// Predicates over one state, one over two states, and one whose temporal part is indirect.
 const PREDICATES: &str = "\
 var sig A {}
@@ -254,13 +378,14 @@ pred With[a: A] { a in A }
 pred Moves { A' != A }
 pred Indirect { Moves }
 pred Later { eventually P }
+pred Next { after P }
 ";
 
 fn property_of(body: &str) -> Meaning<'static> {
     let text = format!("{PREDICATES}assert S {{ {body} }}\ncheck S\n").leak();
     let inventory = read(text, check("S"), Idling::AsModeled);
     let declaration = find(&inventory, "S");
-    assert_eq!(declaration.location.line, 8);
+    assert_eq!(declaration.location.line, 9);
     assert_eq!(declaration.text, format!("assert S {{ {body} }}"));
     declaration.meaning.clone()
 }
@@ -350,7 +475,7 @@ fn facts_are_classified_by_their_temporal_form() {
         ("some A and not With[A]", "initial constraint"),
         ("always P", "step constraint"),
         ("always Indirect[]", "step constraint"),
-        ("always (A' = A or after P)", "step constraint"),
+        ("always (A' = A or Next)", "step constraint"),
         ("always { P\n Moves }", "step constraint"),
     ] {
         assert_eq!(fact_of(body, "S"), Meaning::Fact { role }, "{body}");
@@ -388,6 +513,128 @@ fn facts_are_classified_by_their_temporal_form() {
         "always (P; Q)",
     ] {
         assert!(is_unsupported(&fact_of(body, "S")), "{body}");
+    }
+}
+
+/// `A''` relates a state to the one after the next. Alloy 6.2.0 confirms that arguments and `let`
+/// are substituted, and that the prime binds more tightly than `.`, `+`, `~`, `#` and `->`.
+#[test]
+fn a_step_constraint_observes_one_step() {
+    const CALLABLES: &str = "\
+sig T { var n: lone T }
+var sig A in T {}
+pred P { some A }
+pred Changes[x: set T] { x' != x }
+pred NextSome[x: set T] { after some x }
+pred Some[x: set T] { some x }
+fun next_of[x: set T]: set T { x' }
+fun next_a: set T { A' }
+fun plain: set T { A }
+pred Nested { A'' = A }
+pred Calls { Nested }
+";
+    let meaning = |body: &str| {
+        let text =
+            format!("{CALLABLES}fact F {{ always {body} }}\nassert S {{ always P }}\ncheck S\n")
+                .leak();
+        find(&read(text, check("S"), Idling::AsModeled), "F")
+            .meaning
+            .clone()
+    };
+    for body in [
+        "(A' = A and n' = n)",
+        "(all t: T | t.n' = t.n or t.n'.n' = t)",
+        "(some A' + T.n' and no ~n')",
+        "(plain' = A)",
+        "(Changes[A] or Changes[T.n])",
+        "(Changes[plain] or next_a = A or A' = next_of[T])",
+        "(Some[A'] or some next_of[A])",
+        "(all x: A' | x in A)",
+        "(after P)",
+        "(P or after (some A))",
+        "(NextSome[A] or A' = A)",
+        "(let x = A | some x)",
+    ] {
+        assert_eq!(
+            meaning(body),
+            Meaning::Fact {
+                role: "step constraint"
+            },
+            "{body}"
+        );
+    }
+    for body in [
+        "(A'' = A)",
+        "(A' ' = A)",
+        "((A')' = A)",
+        "((A + T.n')' = A)",
+        "((A + T)' = A)",
+        "((T.n[A'])' = A)",
+        "(next_a' = A)",
+        "((next_of[A])' = A)",
+        "(after after P)",
+        "(after (A' = A))",
+        "(after not (after P))",
+        "(after P or after some A)",
+        "(after Changes[A])",
+        "(A' = A or after P)",
+        "(let x = A' | x' = A)",
+        "(let x = A' | Changes[x])",
+        // The argument is substituted into the predicate.
+        "(Changes[A'])",
+        "(NextSome[A'])",
+        "(Changes[next_a])",
+        "(some next_of[next_of[A]])",
+        "(A'.Changes)",
+        "((Changes)[A'])",
+        "Nested",
+        "Calls",
+        "(Calls or A' = A)",
+    ] {
+        assert!(is_unsupported(&meaning(body)), "{body}");
+    }
+    // A signature's constraints follow the same rules.
+    for (constraint, supported) in [
+        ("link' = link", true),
+        ("link'' = link", false),
+        ("after after some link", false),
+        ("Twice", false),
+    ] {
+        let text = format!(
+            "sig B {{ var link: lone B }} {{ {constraint} }}\npred Twice {{ link'' = link }}\n\
+             pred P {{ some B }}\nassert S {{ always P }}\ncheck S\n"
+        );
+        let inventory = read(&text, check("S"), Idling::AsModeled);
+        let meaning = &find(&inventory, "B").meaning;
+        assert_eq!(is_unsupported(meaning), !supported, "{constraint}");
+    }
+}
+
+/// Alloy 6.2.0 finds no example for the first fact, although the facts are consistent and `P` is
+/// reachable without it.
+#[test]
+fn unsupported_constraints_prevent_reachability() {
+    for (declaration, reachable) in [
+        ("fact J { always eventually (Q) }", false),
+        ("fact J { always eventually Q }", false),
+        ("fact J { eventually Q }", false),
+        ("fact J { always (A'' = A) }", false),
+        ("sig B { var f: lone B } { always eventually no f }", false),
+        ("fact J { always (A' = A or no A) }", true),
+        // A predicate that nothing uses does not matter.
+        ("pred J { always eventually Q }", true),
+    ] {
+        let text = format!(
+            "var sig A {{}}\npred P {{ some A }}\npred Q {{ no A }}\n{declaration}\nx: run {{ eventually P }}\n"
+        );
+        let inventory = read(&text, run("x"), Idling::AtEveryState);
+        let meaning = &find(&inventory, "x").meaning;
+        let expected = Meaning::Property {
+            property: Property::Reachable("P"),
+            scope: scope(Idling::AtEveryState),
+        };
+        assert_eq!(*meaning == expected, reachable, "{declaration}");
+        assert_eq!(is_unsupported(meaning), !reachable, "{declaration}");
     }
 }
 
@@ -466,6 +713,8 @@ empty: run {}
 now: run P
 again: run { always eventually P }
 always1: run { always P }
+pred some_a[a: A] { eventually P }
+witness: run some_a
 ";
     let reachable = Meaning::Property {
         property: Property::Reachable("P"),
@@ -488,6 +737,8 @@ always1: run { always P }
         ("now", "P"),
         ("again", "again"),
         ("always1", "always1"),
+        // A target with parameters asks for a witness.
+        ("witness", "some_a"),
     ] {
         let declaration = goal(RUNS, label, id, Idling::AtEveryState);
         assert!(is_unsupported(&declaration.meaning), "{label}");
@@ -639,6 +890,9 @@ fn text_outside_the_grammar_is_an_error_at_its_first_token() {
         ("check S for 3 but 4 int, 5 Int", "5"),
         ("check S for 3 but exactly 4 int", "int"),
         ("check S for 3 but 0 steps", "0"),
+        ("check S for 3 but 0..5 steps", "0"),
+        ("fun f: {}", "{"),
+        ("pred X {} // note\r more", "\r"),
         ("check S for 3 but 4..2 steps", "4"),
         ("check S for 3 expect 2", "2"),
         ("check S for 3 => run P", "=>"),
@@ -1175,6 +1429,43 @@ fn the_state_mapping_must_be_unique() {
         import_with(&ONE, &pair(), |_| None),
         Err(ImportError::MissingState { state: 0 })
     );
+}
+
+/// The adapter does not know declared arities, so the reviewed mapping must match whole tuples.
+#[test]
+fn the_dispatch_mapping_accepts_exact_tuples_only() {
+    type Edit = fn(&mut Instance<'static>);
+    let cases: [Edit; 7] = [
+        // `Worker.job` loses or gains a column in every state.
+        |i| i.states[1].relations[2].tuples = vec![vec!["Worker$0"]],
+        |i| i.states[1].relations[2].tuples = vec![vec!["Worker$0", "Job$0", "Job$0"]],
+        |i| i.states[2].relations[3].tuples = vec![vec!["Job$0", "Job$0"]],
+        |i| {
+            for state in &mut i.states {
+                state.relations[0].tuples = vec![vec!["Job$0", "Worker$0"]];
+            }
+        },
+        |i| {
+            for state in &mut i.states {
+                state.relations[1].tuples = vec![vec!["Worker$0", "Job$0"]];
+            }
+        },
+        // A listed atom that the signature does not contain.
+        |i| {
+            i.atoms.push("Worker$1");
+            i.states[1].relations[2].tuples = vec![vec!["Worker$1", "Job$0"]];
+        },
+        |i| i.states[1].relations[2].tuples = vec![vec!["Job$0", "Worker$0"]],
+    ];
+    for (index, edit) in cases.into_iter().enumerate() {
+        let mut instance = recurring();
+        edit(&mut instance);
+        let imported = import_with(&ONE, &instance, |_| None);
+        assert!(
+            matches!(imported, Err(ImportError::MissingState { .. })),
+            "case {index}: {imported:?}"
+        );
+    }
 }
 
 #[test]
