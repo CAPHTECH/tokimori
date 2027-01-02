@@ -102,12 +102,14 @@ pub struct Error<'a> {
 pub enum ErrorKind {
     /// A token on this line does not fit the grammar. A unit or a statement that ends too early is
     /// reported on the line of its last token, and an unclosed comment or string on the line where
-    /// it opens.
+    /// it opens. If something other than spaces separates the opening row of the header from
+    /// `MODULE`, the line is that of the row.
     Syntax,
     /// The module has no `MODULE` header or no `====` end, or the configuration has no
     /// `SPECIFICATION`. The value is the missing word. The line is 1.
     Missing(&'static str),
-    /// The name on this line has no definition, or is assigned without being a declared constant.
+    /// The name on this line has no definition that the line can use, or is assigned without being
+    /// a declared constant. In the module, a name refers only to an earlier definition.
     Undefined,
     /// This line declares, defines, assigns or selects something again, or repeats `EXTENDS` or
     /// `SPECIFICATION`. This also covers a repeated fairness conjunct, and a property whose
@@ -140,6 +142,9 @@ pub enum ErrorKind {
 /// scope that repeats every state, with terminal stuttering. Every fairness assumption applies to
 /// every selected property, because TLC checks each property against the whole specification. The
 /// grammar has no logical requirement IDs, so that list is empty.
+///
+/// Each fairness assumption lists every selected property, so the result grows with the product of
+/// the two counts. There is no limit.
 ///
 /// The sources' labels and revisions are copied. [`validate`](crate::mapping::validate) checks
 /// that they are nonblank and that at least one property is selected.

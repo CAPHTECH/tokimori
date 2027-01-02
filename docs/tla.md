@@ -24,8 +24,8 @@ call `mapping::validate`. Check the Rust properties separately.
 ## What the inventory contains
 
 The inventory covers the definitions that the configuration reaches. It starts from the
-`SPECIFICATION` operator and the selected invariants and properties, and follows every operator
-name that occurs in a body, also as a subscript. The other definitions have no
+`SPECIFICATION` operator and the selected invariants and properties, and follows every
+[reference](#references) in a body, also as a subscript. The other definitions have no
 effect on what TLC checks for this configuration, and they are left out. Every definition that is reached gives one declaration.
 
 | Source | Declaration ID | Meaning |
@@ -59,6 +59,11 @@ TLC checks every property against the whole specification, so a fairness assumpt
 every selected property, including the invariants. Supply it in each of those Rust checks. For an
 invariant it makes no difference to the verdict, because every finite execution can be extended to
 a fair one.
+
+Each assumption lists the IDs of all selected properties. The inventory therefore grows with the
+number of fairness conjuncts times the number of properties. There is no limit. For generated
+sources, consider this before you read them. 1,000 conjuncts and 1,000 properties give a million
+entries.
 
 ### Unsupported meanings
 
@@ -101,13 +106,16 @@ Name == body
 ```
 
 - The header comes first and starts in the first column, although TLC accepts an indented header.
-  Comments can precede it. A comment there cannot contain a row of `-` followed by `MODULE`, because
-  TLC reads the module that starts in the comment.
-- Only blank space and comments can follow the `====` line. Rows of `-` and `=` have at least four
-  characters.
+  TLC finds it in the raw text, before it recognizes comments. It takes the first row of at least
+  four `-` that is followed by any number of spaces and then `MODULE`. Only spaces can therefore
+  separate the row from `MODULE`. A tab, a line break or a comment there is an error.
+- Comments can precede the header, unless one contains such a row with `MODULE`. TLC would read the
+  module that starts in the comment.
+- Only blank space and comments can follow the `====` line. TLC ignores any text there. Rows of `-`
+  and `=` have at least four characters.
 - A name is an ASCII word of letters, digits and underscores with at least one letter. `LET`, `IN`
   and the words that are forbidden in a body below cannot be names. This includes the module's
-  name, although TLC accepts most of them there.
+  name, although TLC accepts some of them there.
 - `EXTENDS` occurs at most once. It can list `Naturals`, `Integers`, `Sequences` and `FiniteSets`.
 - Definitions have no parameters. `LET` with zero or more definitions is allowed in a body. They
   have no parameter list either, so `LET F(n) == ...` and `LET f[n \in S] == ...` are errors. An
@@ -118,10 +126,16 @@ Name == body
   also in a comment. TLC ends a line there, so the rest of a `\*` comment would be read as code.
 - Comments have the form `\* text` or `(* text *)`. The second form can span lines and nest. They
   are ignored, including a PlusCal algorithm. Strings stay on one line.
-- A body cannot contain `==` outside `LET ... IN`, a row of four `-` or `=`, or one of the words
-  `ASSUME`, `ASSUMPTION`, `AXIOM`, `CONSTANT`, `CONSTANTS`, `COROLLARY`, `EXTENDS`, `INSTANCE`,
-  `LEMMA`, `LOCAL`, `MODULE`, `PROPOSITION`, `RECURSIVE`, `THEOREM`, `VARIABLE` and `VARIABLES`.
-  A unit that is indented by mistake is reported for this reason.
+- A body cannot contain `==` outside `LET ... IN` or a row of four `-` or `=`.
+- A body cannot contain a reserved word that TLA+ uses only outside expressions. A unit that is
+  indented by mistake is reported for this reason. These words come from the token list of SANY,
+  the parser of TLC 2.19.
+  - Words that start a unit: `ASSUME`, `ASSUMPTION`, `AXIOM`, `CONSTANT`, `CONSTANTS`, `COROLLARY`,
+    `EXTENDS`, `HIDE`, `INSTANCE`, `LEMMA`, `LOCAL`, `MODULE`, `PROPOSITION`, `RECURSIVE`,
+    `THEOREM`, `USE`, `VARIABLE` and `VARIABLES`.
+  - Words in proofs and in the units above: `ACTION`, `BY`, `DEF`, `DEFINE`, `DEFS`, `HAVE`, `NEW`,
+    `OBVIOUS`, `OMITTED`, `ONLY`, `PICK`, `PROOF`, `PROVE`, `QED`, `STATE`, `SUFFICES`, `TAKE`,
+    `TEMPORAL`, `WITH` and `WITNESS`.
 - Outside comments and strings, only ASCII is allowed. Newer tools accept symbols such as `□`.
 
 The operator that `SPECIFICATION` names has this body, with an optional leading `/\`.
@@ -141,11 +155,30 @@ Init /\ [][Next]_vars /\ WF_vars(A) /\ SF_vars(B) ...
   operators that they name. TLC accepts a fairness formula hidden behind such a name, and the
   assumption would be lost here.
 
-The level of an operator comes from its tokens and from every operator that it names. `WF_`, `SF_`,
-`[]`, `<>`, `~>`, `-+->`, `\EE` and `\AA` are temporal. A prime, `UNCHANGED`, `ENABLED` and `\cdot`
-make an action. Anything else is a state predicate or expression. This reading is strict. It also
-treats the `[]` between the arms of `CASE` as temporal and a predicate with `ENABLED` as an action.
-Use `IF` or a separate operator instead.
+The level of an operator comes from its tokens and from every [reference](#references) in its body.
+`WF_`, `SF_`, `[]`, `<>`, `~>`, `-+->`, `\EE` and `\AA` are temporal. A prime, `UNCHANGED`,
+`ENABLED`, `\cdot` and the subscripts `]_` and `>>_` of `[A]_v` and `<<A>>_v` make an action.
+Anything else is a state predicate or expression. These are the operators to which SANY gives a
+level above state, and `ENABLED`. SANY treats `ENABLED A` as a state predicate. This reading is
+stricter. It also treats the `[]` between the arms of `CASE` as temporal. Use `IF` or a separate
+operator instead.
+
+### References
+
+A name in a body refers to the definition of that name if the definition comes earlier in the
+module. TLA+ has no forward references, and SANY reports an unknown operator for one. This has the
+following effects.
+
+- If `Init`, `Next`, `vars` or a name in the list of `Next` is defined only later, the error is
+  `Undefined` on the line of the use. An operand of a property that is defined only later is not a
+  defined state predicate, so the property is `Unsupported`.
+- In another body, the name of a later definition has no effect. In a valid module it is a bound
+  name, a local definition or a record field there. In an invalid one it is an unknown operator.
+  TLC reports that, and the adapter does not.
+- SANY does not allow a bound name or a local definition with the name of an earlier definition. A
+  record field can have such a name, as in `[Run |-> 0].Run`. The adapter counts it as a reference.
+  This can only add a fact for the operator, or raise the level, which yields `Unsupported` or an
+  error. It never removes a declaration or an assumption. Rename the field to avoid it.
 
 A TLC configuration contains these statements in any order and with free line breaks.
 
@@ -271,7 +304,9 @@ and Java with `--java` if it is not on `PATH`.
 python3 tools/check_tla.py --jar path/to/tla2tools.jar
 ```
 
-For each configuration, the script compares the exit code with the Rust verdict. Where TLC explores
+For each configuration, the script compares the exit code with the Rust verdict, and the set of
+initial states with the Rust model's. The example prints the assumptions that it reads for each
+property, and the script compares them with its own list, whatever the verdict is. Where TLC explores
 all states, it compares the state graph with the transitions of the wrapped Rust model, including
 the action names. TLC draws the stuttering steps only for temporal properties, and they are
 compared there. Each Rust counterexample is replayed on TLC's graph, and

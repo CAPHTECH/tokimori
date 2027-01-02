@@ -104,12 +104,19 @@ def rust_path(text, context):
     return rust_state(first, context), steps
 
 
+def rust_assumptions(text, context):
+    """Reads a list such as [Weak("Release"), Strong("Run")]."""
+    item = r'(?:Weak|Strong)\("\w+"\)'
+    require(re.fullmatch(rf"\[(?:{item}(?:, {item})*)?\]", text), context, "invalid assumptions")
+    return sorted(re.findall(r'(Weak|Strong)\("(\w+)"\)', text))
+
+
 def rust_results():
     process = run_command(
         ROOT, ["cargo", "run", "--quiet", "--locked", "--example", "tla", "--features", "tla"]
     )
     require(process.returncode == 0, "Rust example", process.stderr.strip())
-    edges, verdicts = set(), {}
+    initial, edges, assumptions, verdicts = set(), set(), {}, {}
     for line in process.stdout.splitlines():
         kind, separator, rest = line.partition(": ")
         require(separator, "Rust example", f"unexpected line {line!r}")
@@ -117,6 +124,12 @@ def rust_results():
             source, steps = rust_path(rest, line)
             require(len(steps) == 1, line, "expected one step")
             edges.add((source, *steps[0]))
+        elif kind == "initial":
+            initial.add(rust_state(rest, line))
+        elif kind == "assumed":
+            config, name, listed = rest.split(" ", 2)
+            require((config, name) not in assumptions, line, "duplicate assumptions")
+            assumptions[config, name] = rust_assumptions(listed, line)
         elif kind.endswith(".cfg"):
             match = re.fullmatch(
                 r"(\w+) (?:holds|violated by (.+), repeating from state (\d+))", rest
@@ -127,11 +140,12 @@ def rust_results():
             if match[2] is None:
                 verdicts[key] = None
             else:
-                initial, steps = rust_path(match[2], line)
-                verdicts[key] = Trace(initial, steps, int(match[3]) - 1)
+                first, steps = rust_path(match[2], line)
+                verdicts[key] = Trace(first, steps, int(match[3]) - 1)
         else:
             require(kind in ("mapping", "dropped", "edited"), "Rust example", f"unexpected line {line!r}")
-    return edges, verdicts
+    require(assumptions.keys() == verdicts.keys(), "Rust example", "assumptions without a verdict")
+    return initial, edges, assumptions, verdicts
 
 
 # --- TLC output ---
@@ -144,21 +158,23 @@ def scheduler_state(text, context):
 
 
 def tlc_graph(path, state, context):
-    """Reads the state graph. TLC draws stuttering steps as unlabelled dashed edges, and only if it
-    checks a temporal property."""
-    nodes, edges = {}, set()
+    """Reads the initial states and the transitions. TLC fills the nodes of initial states. It draws
+    stuttering steps as unlabelled dashed edges, and only if it checks a temporal property."""
+    nodes, initial, edges = {}, set(), set()
     for line in path.read_text().splitlines():
-        if match := re.match(r'(-?\d+) \[label="((?:[^"\\]|\\.)*)"', line):
+        if match := re.fullmatch(r'(-?\d+) \[label="((?:[^"\\]|\\.)*)"(,style = filled)?\];?', line):
             label = match[2].replace("\\n", "\n").replace("\\\\", "\\")
             nodes[match[1]] = state(label, context)
+            if match[3]:
+                initial.add(nodes[match[1]])
         elif match := re.match(r"(-?\d+) -> (-?\d+) \[(.*)\];", line):
             label = re.search(r'label="(\w+)"', match[3])
             require(label or 'style="dashed"' in match[3], context, f"invalid edge {line!r}")
             edges.add((match[1], label[1] if label else STUTTER, match[2]))
         else:
-            require("->" not in line, context, f"invalid edge {line!r}")
+            require(not re.match(r"-?\d", line), context, f"invalid node or edge {line!r}")
     require(len(set(nodes.values())) == len(nodes), context, "two nodes have the same state")
-    return {(nodes[source], action, nodes[target]) for source, action, target in edges}
+    return initial, {(nodes[source], action, nodes[target]) for source, action, target in edges}
 
 
 def tlc_trace(output, context):
@@ -209,9 +225,9 @@ def run_tlc(options, work, module, config, expected):
 # --- Comparison ---
 
 
-def replay(trace, edges, context):
+def replay(trace, initial, edges, context):
     states = trace.states()
-    require(trace.initial == (JOBS, False), context, "wrong initial state")
+    require(trace.initial in initial, context, "the first state is not initial in the other graph")
     for index, (source, step) in enumerate(zip(states, trace.steps), 1):
         require((source, *step) in edges, context, f"step {index} is not in the other graph: {source} {step}")
     if trace.loop_start is not None:
@@ -248,14 +264,22 @@ def require_fair(trace, case, edges, context):
         require(taken or not required, context, f"the cycle is unfair to {action}")
 
 
-def check_case(options, work, case, rust_edges, verdicts):
+def check_case(options, work, case, rust_initial, rust_edges, assumptions, verdicts):
     config = MODULE.with_name(case.config)
     output, dump = run_tlc(options, work, MODULE, config, case.exit_code)
     context = case.config
     found = {name: verdicts.pop((context, name), "missing") for name in case.properties}
     require("missing" not in found.values(), context, f"missing Rust verdict: {found}")
 
-    graph = tlc_graph(dump, scheduler_state, context)
+    expected = sorted([("Weak", action) for action in case.weak]
+                      + [("Strong", action) for action in case.strong])
+    for name in case.properties:
+        require(assumptions[context, name] == expected, context,
+                f"expected the assumptions {expected} for {name}, got {assumptions[context, name]}")
+
+    initial, graph = tlc_graph(dump, scheduler_state, context)
+    require(initial == rust_initial, context,
+            f"the initial states differ: TLC {sorted(initial)}, Rust {sorted(rust_initial)}")
     temporal = any(PROPERTIES[name][0] != "always" for name in case.properties)
     expected = {edge for edge in rust_edges if temporal or edge[1] != STUTTER}
     if case.exit_code == SAFETY_VIOLATION:
@@ -265,23 +289,23 @@ def check_case(options, work, case, rust_edges, verdicts):
 
     if case.exit_code == HOLDS:
         require(set(found.values()) == {None}, context, f"TLC finds no error, Rust finds {found}")
-        return graph, None
+        return initial, graph, None
     (name, witness), = found.items()
     require(witness is not None, context, f"TLC finds a violation of {name}, Rust does not")
     trace = tlc_trace(output, context)
     require((trace.loop_start is None) == (case.exit_code == SAFETY_VIOLATION), context, "wrong trace shape")
-    replay(trace, rust_edges, f"{context}: TLC counterexample")
+    replay(trace, rust_initial, rust_edges, f"{context}: TLC counterexample")
     require(violates(trace, name), context, f"TLC counterexample satisfies {name}")
     require(violates(witness, name), context, f"Rust counterexample satisfies {name}")
     if trace.loop_start is not None:
         require_fair(trace, case, rust_edges, f"{context}: TLC counterexample")
-    return graph, witness
+    return initial, graph, witness
 
 
 def check_overlap(options, work):
     """Confirms the TLC verdict that tests/tla.rs expects, and that one step has two actions."""
     _, dump = run_tlc(options, work, OVERLAP, OVERLAP.with_suffix(".cfg"), LIVENESS_VIOLATION)
-    graph = tlc_graph(dump, lambda label, _: label, "Overlap.cfg")
+    _, graph = tlc_graph(dump, lambda label, _: label, "Overlap.cfg")
     step = {action for source, action, target in graph if (source, target) == ("place = 0", "place = 1")}
     require(step == {"Try", "Slip"}, "Overlap.cfg", f"unexpected actions from 0 to 1: {step}")
 
@@ -289,22 +313,24 @@ def check_overlap(options, work):
 def check(options, work):
     configs = {path.name for path in MODULE.parent.glob("*.cfg")}
     require(configs == {case.config for case in CASES}, "examples/tla", f"unexpected files: {configs}")
-    rust_edges, verdicts = rust_results()
-    results = [(case, *check_case(options, work, case, rust_edges, verdicts)) for case in CASES]
+    rust_initial, rust_edges, assumptions, verdicts = rust_results()
+    results = [(case, *check_case(options, work, case, rust_initial, rust_edges, assumptions, verdicts))
+               for case in CASES]
     require(not verdicts, "Rust example", f"verdicts without a TLC run: {set(verdicts)}")
 
     # Every temporal case has the complete graph with its stuttering steps.
-    complete = next(graph for case, graph, _ in results if case.config == "Strong.cfg")
-    for case, _, witness in results:
+    complete = next(graph for case, _, graph, _ in results if case.config == "Strong.cfg")
+    for case, initial, _, witness in results:
         if witness is not None:
             context = f"{case.config}: Rust counterexample"
-            replay(witness, complete, context)
+            replay(witness, initial, complete, context)
             require_fair(witness, case, complete, context)
         outcome = "holds" if witness is None else "violated, both counterexamples replayed"
         print(f"{case.config}: TLC exit {case.exit_code}, {', '.join(case.properties)}: {outcome}")
     check_overlap(options, work)
     print(f"Overlap.cfg: TLC exit {LIVENESS_VIOLATION}, as tests/tla.rs expects")
-    print(f"{TLC_VERSION}: {len(CASES)} verdicts agree, {len(complete)} transitions agree")
+    print(f"{TLC_VERSION}: {len(CASES)} verdicts, {len(rust_initial)} initial state, "
+          f"{len(complete)} transitions and all assumptions agree")
 
 
 def main():

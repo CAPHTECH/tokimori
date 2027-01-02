@@ -341,21 +341,24 @@ fn command(action: &str) -> Action<Command> {
     })
 }
 
-/// Checks each property that the configuration selects, under the assumptions in the inventory.
-pub fn verdicts<'a>(
-    inventory: &Inventory<'a>,
-) -> Vec<(&'a str, FairVerdict<State, Action<Command>>)> {
-    let assumptions: Vec<_> = inventory
-        .declarations
-        .iter()
+/// The assumptions in the inventory that apply to one property.
+pub fn assumptions<'a>(inventory: &Inventory<'a>, property: &str) -> Vec<Assumption<'a>> {
+    let declarations = inventory.declarations.iter();
+    declarations
         .filter_map(|declaration| match &declaration.meaning {
             Meaning::Assumption {
                 assumption,
                 applies_to,
-            } => Some((assumption, applies_to)),
+            } => applies_to.contains(&property).then_some(*assumption),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Checks each property that the configuration selects, under the assumptions in the inventory.
+pub fn verdicts<'a>(
+    inventory: &Inventory<'a>,
+) -> Vec<(&'a str, FairVerdict<State, Action<Command>>)> {
     inventory
         .declarations
         .iter()
@@ -369,10 +372,9 @@ pub fn verdicts<'a>(
                 *scope, SCOPE,
                 "check_fair on a Stuttering model has this scope"
             );
-            let fairness: Vec<_> = assumptions
-                .iter()
-                .filter(|(_, applies_to)| applies_to.contains(&id))
-                .map(|(assumption, _)| match assumption {
+            let fairness: Vec<_> = assumptions(inventory, id)
+                .into_iter()
+                .map(|assumption| match assumption {
                     Assumption::Weak(action) => Fairness::Weak(command(action)),
                     Assumption::Strong(action) => Fairness::Strong(command(action)),
                     Assumption::Justice(_) => panic!("TLA+ fairness names an action"),
@@ -415,8 +417,11 @@ fn main() {
     validate(&strong, &mapping()).expect("validate the reviewed mapping");
     println!("mapping: complete for {} with {}", MODULE.file, STRONG.file);
 
-    // 2. The Rust model has these transitions. Compare them with the module or with TLC's graph.
+    // 2. The Rust model has these states and transitions. Compare them with TLC's graph.
     let mut states = model.initial();
+    for state in &states {
+        println!("initial: {}", show(state));
+    }
     let mut next = 0;
     while let Some(&state) = states.get(next) {
         for (action, target) in model.successors(&state) {
@@ -432,6 +437,11 @@ fn main() {
     for (config, holds) in CASES {
         let inventory = inventory(&MODULE, &config).expect("read the configuration");
         for (id, verdict) in verdicts(&inventory) {
+            println!(
+                "assumed: {} {id} {:?}",
+                config.file,
+                assumptions(&inventory, id)
+            );
             match verdict {
                 FairVerdict::Holds => println!("{}: {id} holds", config.file),
                 FairVerdict::Violated(lasso) => {

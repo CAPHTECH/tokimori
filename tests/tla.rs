@@ -3,7 +3,8 @@
 //!
 //! The expected inventories are written by hand from `docs/tla.md`. The expected verdicts come
 //! from TLC 2.19 (release 1.7.4) with `-workers 1 -deadlock`. `tools/check_tla.py` repeats the
-//! TLC runs.
+//! TLC runs of the two module files. For the other modules, a comment says what TLC or its parser
+//! SANY reports for exactly the text in the test.
 
 #[path = "../examples/tla.rs"]
 #[allow(dead_code)]
@@ -482,13 +483,13 @@ EXTENDS Naturals
 CONSTANT N
 VARIABLES x, y
 vars == <<x, y>>
-Init == x = 0 /\ y = 0
 Up == x < N /\ x' = x + 1 /\ UNCHANGED y
 Reset == x' = 0 /\ UNCHANGED y
 Next == Up \/ Reset
-Spec == Init /\ [][Next]_vars /\ WF_vars(Up)
 Low == x <= N
 High == x = N
+Init == x = 0 /\ y = 0
+Spec == Init /\ [][Next]_vars /\ WF_vars(Up)
 Live == <>High
 ====
 ";
@@ -623,7 +624,7 @@ fn fairness_is_supported_only_for_a_named_disjunct_of_next() {
         ("WF_x(Up)", subscript),
         ("SF_x(Up \\/ Reset)", subscript),
         ("WF_vars(Up \\/ Reset)", expression),
-        ("SF_vars(\\E n \\in 0..N : Move(n))", expression),
+        ("SF_vars(\\E n \\in 0..N : Up)", expression),
         ("WF_vars((Up))", expression),
         ("WF_vars(Next)", whole),
         ("SF_vars(Low)", other),
@@ -668,7 +669,7 @@ fn fairness_is_supported_only_for_a_named_disjunct_of_next() {
             Meaning::Fact { role: "operator" }
         );
     }
-    module_error("Up \\/ Reset", "Up \\/ Other", 9, ErrorKind::Undefined);
+    module_error("Up \\/ Reset", "Up \\/ Other", 8, ErrorKind::Undefined);
     for next in ["Up", "\n  \\/ Up\n  \\/ Reset"] {
         let module = replaced(BASE, "Up \\/ Reset", next);
         let inventory = read(&module, BASE_CONFIG).unwrap();
@@ -680,25 +681,32 @@ fn fairness_is_supported_only_for_a_named_disjunct_of_next() {
     }
 }
 
+/// `BASE` without its fairness, and with the unused operator `Hidden == WF_vars(Up)` on line 11.
+/// TLC exits with 13 because `Live` is violated. It exits with 0 if `Init` also implies `Hidden`.
+fn with_hidden() -> String {
+    let module = replaced(BASE, "]_vars /\\ WF_vars(Up)", "]_vars");
+    replaced(&module, "Init ==", "Hidden == WF_vars(Up)\nInit ==")
+}
+
 #[test]
 fn a_hidden_assumption_is_an_error() {
-    // TLC accepts Init == x = 0 /\ Hidden with Hidden == WF_vars(Up), and the fairness changes
-    // its verdict for Live.
-    let hidden = "Reset == x' = 0 /\\ UNCHANGED y\nHidden == WF_vars(Up)";
-    let with_hidden = replaced(BASE, "Reset == x' = 0 /\\ UNCHANGED y", hidden);
-    let module = replaced(&with_hidden, "x = 0 /\\ y = 0", "x = 0 /\\ Hidden");
-    assert_eq!(
-        read(&module, BASE_CONFIG),
-        Err(("Base.tla", 6, ErrorKind::Level))
-    );
-    let module = replaced(&with_hidden, "Up \\/ Reset", "Up \\/ Hidden");
-    assert_eq!(
-        read(&module, BASE_CONFIG),
-        Err(("Base.tla", 10, ErrorKind::Level))
-    );
+    let hidden = with_hidden();
     // An unused temporal definition is out of scope.
-    let inventory = read(&with_hidden, BASE_CONFIG).unwrap();
+    let inventory = read(&hidden, BASE_CONFIG).unwrap();
     assert!(inventory.declarations.iter().all(|d| d.id != "Hidden"));
+
+    // TLC exits with 0 for this module.
+    let module = replaced(&hidden, "y = 0\nSpec", "y = 0 /\\ Hidden\nSpec");
+    assert_eq!(
+        read(&module, BASE_CONFIG),
+        Err(("Base.tla", 12, ErrorKind::Level))
+    );
+    let module = replaced(BASE, "Next ==", "Hidden == WF_vars(Up)\nNext ==");
+    let module = replaced(&module, "Up \\/ Reset", "Up \\/ Hidden");
+    assert_eq!(
+        read(&module, BASE_CONFIG),
+        Err(("Base.tla", 9, ErrorKind::Level))
+    );
 
     for body in [
         "WF_vars(Up)",
@@ -716,11 +724,9 @@ fn a_hidden_assumption_is_an_error() {
         "Up \\cdot Up",
         "Reset",
     ] {
-        module_error("x = 0 /\\ y = 0", body, 6, ErrorKind::Level);
+        module_error("x = 0 /\\ y = 0", body, 11, ErrorKind::Level);
     }
-    for next in ["Up \\/ <>Low", "Up \\/ Live"] {
-        module_error("Up \\/ Reset", next, 9, ErrorKind::Level);
-    }
+    module_error("Up \\/ Reset", "Up \\/ <>(x = 0)", 8, ErrorKind::Level);
     // These contain no temporal operator.
     for body in [
         "x = 0 /\\ <<>> # <<<<x>>, y>>",
@@ -754,18 +760,18 @@ fn the_specification_has_one_shape() {
         "x = 0 /\\ [][Next]_vars",
         "Init /\\ [][Init]_vars",
     ] {
-        module_error(spec, body, 10, Specification);
+        module_error(spec, body, 12, Specification);
     }
     for body in [
         "Start /\\ [][Next]_vars",
         "Init /\\ [][Step]_vars",
         "Init /\\ [][Next]_x",
     ] {
-        module_error(spec, body, 10, Undefined);
+        module_error(spec, body, 12, Undefined);
     }
     for conjunct in ["WF_vars(Up)", "WF_vars( Up )"] {
         let body = format!("{spec}\n  /\\ {conjunct}");
-        module_error(spec, &body, 11, Duplicate);
+        module_error(spec, &body, 13, Duplicate);
     }
     // Weak and strong fairness of one action are two assumptions.
     let module = replaced(BASE, spec, &format!("{spec}\n  /\\ SF_vars(Up)"));
@@ -810,27 +816,27 @@ fn module_syntax_outside_the_subset_is_located() {
         ("CONSTANT N", "CONSTANT N(_)", 3),
         ("CONSTANT N", "CONSTANT", 3),
         ("VARIABLES x, y", "VARIABLES x, y,", 4),
-        ("Low ==", "Low(n) ==", 11),
-        ("Low ==", "low[n \\in 0..N] ==", 11),
-        ("Low ==", "LOCAL Low ==", 11),
-        ("Low == x <= N", "Low ==", 11),
-        ("Low == x <= N", "Low == x\n<= N", 12),
-        ("Low == x <= N", "Low == x <= N  Extra == 1", 11),
+        ("Low ==", "Low(n) ==", 9),
+        ("Low ==", "low[n \\in 0..N] ==", 9),
+        ("Low ==", "LOCAL Low ==", 9),
+        ("Low == x <= N", "Low ==", 9),
+        ("Low == x <= N", "Low == x\n<= N", 10),
+        ("Low == x <= N", "Low == x <= N  Extra == 1", 9),
         (
             "Low == x <= N",
             "Low == LET a == 1 IN x <= a  Extra == 1",
-            11,
+            9,
         ),
-        ("Low == x <= N", "Low == x <= N\n  THEOREM TRUE", 12),
-        ("Low == x <= N", "Low == x <= N\n  ------\n", 12),
-        ("Low == x <= N", "ASSUME N > 0\nLow == x <= N", 11),
-        ("Low == x <= N", "Low == x <= N\nTHEOREM Spec => []Low", 12),
-        ("Low == x <= N", "INSTANCE Other\nLow == x <= N", 11),
-        ("Low == x <= N", "RECURSIVE F(_)\nLow == x <= N", 11),
-        ("Low == x <= N", "  \nLow == x <= N\n/\\ y = 0", 13),
-        ("Low == x <= N", "Low == □x", 11),
-        ("Low == x <= N", "Low == x = \"open", 11),
-        ("Low == x <= N", "(* open (* *)\nLow == x <= N", 11),
+        ("Low == x <= N", "Low == x <= N\n  THEOREM TRUE", 10),
+        ("Low == x <= N", "Low == x <= N\n  ------\n", 10),
+        ("Low == x <= N", "ASSUME N > 0\nLow == x <= N", 9),
+        ("Low == x <= N", "Low == x <= N\nTHEOREM Spec => []Low", 10),
+        ("Low == x <= N", "INSTANCE Other\nLow == x <= N", 9),
+        ("Low == x <= N", "RECURSIVE F(_)\nLow == x <= N", 9),
+        ("Low == x <= N", "  \nLow == x <= N\n/\\ y = 0", 11),
+        ("Low == x <= N", "Low == □x", 9),
+        ("Low == x <= N", "Low == x = \"open", 9),
+        ("Low == x <= N", "(* open (* *)\nLow == x <= N", 9),
         ("====\n", "====\nmore\n", 15),
         ("---- MODULE Base ----", "---- MODULE Base", 1),
     ] {
@@ -851,8 +857,8 @@ fn module_syntax_outside_the_subset_is_located() {
         ("CONSTANT N", "CONSTANT N\nCONSTANT N", 4),
         ("VARIABLES x, y", "VARIABLES x, y, x", 4),
         ("VARIABLES x, y", "VARIABLES x, y, N", 4),
-        ("High == x = N", "High == x = N\nLow == TRUE", 13),
-        ("High == x = N", "High == x = N\nx == TRUE", 13),
+        ("High == x = N", "High == x = N\nLow == TRUE", 11),
+        ("High == x = N", "High == x = N\nx == TRUE", 11),
     ] {
         module_error(from, to, line, Duplicate);
     }
@@ -861,7 +867,7 @@ fn module_syntax_outside_the_subset_is_located() {
 
 #[test]
 fn comments_strings_and_local_definitions_keep_the_text_verbatim() {
-    // TLC accepts each of these comment forms, including an unindented one inside a body.
+    // SANY accepts this module, with an unindented comment inside a body.
     let low = "Low ==\n  LET limit == N \\* one\n\\* THEOREM\n      (* two\n==== (* three *)\n*) two == 2\n  \
                IN x <= limit /\\ \"(*\" # \"a \\\" ==\"";
     let module = replaced(
@@ -876,7 +882,7 @@ fn comments_strings_and_local_definitions_keep_the_text_verbatim() {
         .find(|d| d.id == "Low")
         .unwrap();
     assert_eq!(declaration.text, low);
-    assert_eq!(declaration.location.line, 13);
+    assert_eq!(declaration.location.line, 11);
     assert_eq!(declaration.meaning, holds_under(Property::Always("Low")));
 }
 
@@ -924,7 +930,7 @@ fn the_configuration_grammar_is_closed() {
             4,
         ),
         ("SPECIFICATION Spec\nCONSTANT N = 1\nPROPERTY Other", 3),
-        // TLC would replace the definition of High by this value.
+        // TLC replaces the definition of High by this value. Here it exits with 0.
         ("SPECIFICATION Spec\nCONSTANTS N = 1\n  High = TRUE", 3),
     ] {
         config_error(config, line, Undefined);
@@ -954,35 +960,41 @@ fn the_configuration_grammar_is_closed() {
 
 #[test]
 fn a_carriage_return_without_a_line_feed_is_an_error() {
-    // TLC ends the line at the CR. It then reads the fairness, which changes its verdict for Live
-    // from 13 to 0, and the invariant, which changes the exit code to 12.
-    for (from, to, line) in [
-        ("y = 0\n", "y = 0 \\* note\r  /\\ WF_vars(Up)\n", 6),
-        ("x = 0 /\\ y = 0", "x = 0\r /\\ y = 0", 6),
-        ("Low == x <= N", "(* one\n two\r *)\nLow == x <= N", 12),
-        ("====\n", "====\r", 14),
-    ] {
-        let module = BASE.replacen(from, to, 1);
-        assert_ne!(module, BASE);
-        assert_eq!(
-            read(&module, BASE_CONFIG),
-            Err(("Base.tla", line, ErrorKind::Syntax)),
-            "{module:?}"
-        );
-    }
+    // TLC ends the line at the CR and reads the code after it. It exits with 0 for this module, and
+    // with 13 if the CR is another character.
+    let module = replaced(
+        &with_hidden(),
+        "y = 0\nSpec",
+        "y = 0 \\* note\r  /\\ Hidden\nSpec",
+    );
+    assert_eq!(
+        read(&module, BASE_CONFIG),
+        Err(("Base.tla", 12, ErrorKind::Syntax))
+    );
+    // It exits with 12 for this configuration, because High is false at first.
     let hidden = format!("{BASE_CONFIG}\\* note\rINVARIANT High\n");
     config_error(&hidden, 5, ErrorKind::Syntax);
+
+    for (from, to, line) in [
+        ("x = 0 /\\ y = 0", "x = 0\r /\\ y = 0", 11),
+        ("Low == x <= N", "(* one\n two\r *)\nLow == x <= N", 10),
+        ("\n====\n", "\n====\r", 14),
+    ] {
+        module_error(from, to, line, ErrorKind::Syntax);
+    }
 }
 
 #[test]
-fn only_the_header_that_tlc_reads_is_accepted() {
+fn a_comment_before_the_header_cannot_contain_one() {
     use ErrorKind::Syntax;
     let before = |text: &str| format!("{text}{BASE}");
-    // TLC reads the module in the block comment. It cannot parse the one in the line comment.
+    // SANY takes the first row of four or more dashes, any number of spaces and MODULE in the raw
+    // text. It reads the first module from the comment and cannot parse the others.
     for (comment, line) in [
-        ("(* ---- MODULE Base ----\nLow == x = 5\n==== *)\n", 1),
+        ("(* ---- MODULE Base ----\nLow == 5\n==== *)\n", 1),
         ("\\* ---- MODULE Base ----\n", 1),
         ("\n(* old\n   ------MODULE Base ---- *)\n", 3),
+        ("(* the ----   MODULES *)\n", 1),
     ] {
         let module = before(comment);
         assert_eq!(
@@ -991,19 +1003,79 @@ fn only_the_header_that_tlc_reads_is_accepted() {
             "{comment}"
         );
     }
-    for comment in ["\\* MODULE Base\n", "(* ------ *)\n", "\n(* a\n b *)\n"] {
-        assert!(read(&before(comment), BASE_CONFIG).is_ok(), "{comment}");
+    // SANY reads BASE after each of these.
+    for comment in [
+        "\\* MODULE Base\n",
+        "(* ------ *)\n",
+        "\n(* a\n b *)\n",
+        "(* --- MODULE Old ---- *)\n",
+        "(* ----\tMODULE Old ---- *)\n",
+        "(* ----\nMODULE Old ---- *)\n",
+        "(* ---- the MODULE Old ---- *)\n",
+    ] {
+        assert!(read(&before(comment), BASE_CONFIG).is_ok(), "{comment:?}");
     }
-    // After the header, a comment can contain another one.
-    let module = replaced(BASE, "CONSTANT N", "(* ---- MODULE Old ---- *)\nCONSTANT N");
-    assert!(read(&module, BASE_CONFIG).is_ok());
+    // After the header, comments and strings are read first.
+    for text in [
+        "(* ---- MODULE Old ---- *)\nCONSTANT N",
+        "\\* ---- MODULE Old ----\nCONSTANT N",
+        "CONSTANT N\nText == \"---- MODULE Old ----\"",
+    ] {
+        let module = replaced(BASE, "CONSTANT N", text);
+        assert!(read(&module, BASE_CONFIG).is_ok(), "{text}");
+    }
+}
 
-    // TLC accepts an indented header and most of these names. The subset does not.
+#[test]
+fn only_spaces_separate_the_opening_row_from_module() {
+    use ErrorKind::Syntax;
+    // SANY reads the module inside the comment, with its assumption.
+    let module = "---- (* ---- MODULE Base ----\nASSUME FALSE\n\\* *) MODULE Base ----\n\
+                  VARIABLE x\nvars == <<x>>\nInit == x = 0\nA == x' = 1\nNext == A\n\
+                  Spec == Init /\\ [][Next]_vars\nP == x = 0\n====\n";
     assert_eq!(
-        read(&before("\n  "), BASE_CONFIG),
-        Err(("Base.tla", 2, Syntax))
+        read(module, "SPECIFICATION Spec\nINVARIANT P"),
+        Err(("Base.tla", 1, Syntax))
     );
-    for name in ["ASSUME", "LOCAL", "THEOREM", "MODULE", "LET", "IN", "12"] {
+    // SANY finds no module in these. The problem is on the line of the row.
+    for header in [
+        "----\tMODULE Base ----",
+        "---- \t MODULE Base ----",
+        "----\n  MODULE Base ----",
+        "----\r\n  MODULE Base ----",
+        "---- (* note *) MODULE Base ----",
+        "---- \\* note\n  MODULE Base ----",
+    ] {
+        module_error("---- MODULE Base ----", header, 1, Syntax);
+    }
+    // After MODULE, any blank space and comments are allowed. SANY accepts all of these.
+    for header in [
+        "----MODULE Base----",
+        "--------   MODULE\tBase   ------",
+        "---- MODULE (* ---- MODULE Old ---- *) Base \\* note\n  ---- (* note *)",
+    ] {
+        let module = replaced(BASE, "---- MODULE Base ----", header);
+        assert!(read(&module, BASE_CONFIG).is_ok(), "{header:?}");
+    }
+    // A unit next to the header or the end row would be easy to miss.
+    for (from, to, line) in [
+        ("MODULE Base ----", "MODULE Base ---- ASSUME FALSE", 1),
+        ("MODULE Base ----", "MODULE Base ----\n  ASSUME FALSE", 2),
+        ("\n====\n", "\n==== more\n", 14),
+        ("\n====\n", "\n(* note *)====\n", 14),
+        ("Live == <>High", "Live == <>High ====", 13),
+    ] {
+        module_error(from, to, line, Syntax);
+    }
+}
+
+#[test]
+fn the_header_is_stricter_than_in_tlc() {
+    use ErrorKind::Syntax;
+    // SANY accepts an indented header and the first five names.
+    let indented = format!("\n  {BASE}");
+    assert_eq!(read(&indented, BASE_CONFIG), Err(("Base.tla", 2, Syntax)));
+    for name in ["ASSUME", "LOCAL", "MODULE", "LET", "IN", "THEOREM", "12"] {
         module_error("MODULE Base", &format!("MODULE {name}"), 1, Syntax);
     }
     for name in ["TYPE", "CASE", "1a"] {
@@ -1013,27 +1085,207 @@ fn only_the_header_that_tlc_reads_is_accepted() {
 }
 
 #[test]
-fn symbols_are_split_as_in_tlc() {
-    // TLC reads the hidden fairness in each of these bodies and then reports no error for Live.
-    let hidden = replaced(BASE, "Live ==", "Hidden == WF_vars(Up)\nLive ==");
-    for init in [
-        "y = 0 \\landHidden",
-        "y = 0/\\Hidden",
-        "y \\in{0}\\landHidden",
-        "y = 0 /\\WF_vars(Up)",
-        "y = 0 /\\ WF_ vars(Up)",
-        "y = 0 /\\ WF_\n  vars(Up)",
+fn a_subscripted_action_is_not_a_state_predicate() {
+    // SANY gives these bodies and the operator Same the level of an action, as for a prime.
+    let operand = "the property operand is not a state predicate";
+    for body in [
+        "[FALSE]_vars",
+        "<<TRUE>>_vars",
+        "[x = 0]_x",
+        "~ <<x = 0>>_ x",
     ] {
-        let module = replaced(&hidden, "x = 0 /\\ y = 0", init);
+        let module = replaced(BASE, "x <= N", body);
+        let inventory = read(&module, BASE_CONFIG).unwrap();
         assert_eq!(
-            read(&module, BASE_CONFIG),
-            Err(("Base.tla", 6, ErrorKind::Level)),
-            "{init}"
+            meaning(&inventory, "Low"),
+            Meaning::Unsupported { reason: operand },
+            "{body}"
+        );
+        module_error("x = 0 /\\ y = 0", body, 11, ErrorKind::Level);
+
+        let same = replaced(BASE, "Low ==", &format!("Same == {body}\nLow =="));
+        let module = replaced(&same, "x <= N", "x <= N /\\ Same");
+        let inventory = read(&module, BASE_CONFIG).unwrap();
+        assert_eq!(
+            meaning(&inventory, "Low"),
+            Meaning::Unsupported { reason: operand },
+            "{body}"
+        );
+        // An action can contain it.
+        let module = replaced(BASE, "Next ==", &format!("Same == {body}\nNext =="));
+        let module = replaced(&module, "Up \\/ Reset", "Up \\/ Same");
+        let inventory = read(&module, BASE_CONFIG).unwrap();
+        assert_eq!(
+            meaning(&inventory, "Same"),
+            Meaning::Fact { role: "action" }
         );
     }
-    // A longer word is another name.
-    let module = replaced(&hidden, "Live ==", "NotHidden == TRUE\nLive ==");
-    let module = replaced(&module, "x = 0 /\\ y = 0", "x = 0 \\landNotHidden");
+}
+
+#[test]
+fn a_name_refers_only_to_an_earlier_definition() {
+    use ErrorKind::Undefined;
+    // SANY accepts each of these. Later is a bound name or a record field in Low, and the
+    // temporal operator of the same name follows it.
+    for body in [
+        "LET Later == x <= N IN Later",
+        "\\E Later \\in {N} : x <= Later",
+        "[Later |-> x].Later <= N",
+    ] {
+        let module = replaced(BASE, "x <= N", body);
+        let module = replaced(&module, "\n====\n", "\nLater == WF_vars(Up)\n====\n");
+        let inventory = read(&module, BASE_CONFIG).unwrap();
+        assert_eq!(
+            meaning(&inventory, "Low"),
+            holds_under(Property::Always("Low")),
+            "{body}"
+        );
+        assert!(inventory.declarations.iter().all(|d| d.id != "Later"));
+    }
+
+    // SANY reports an unknown operator on the same line of each module below.
+    let moved = |line: &str, after: &str| {
+        let module = replaced(BASE, &format!("{line}\n"), "");
+        replaced(&module, after, &format!("{after}\n{line}"))
+    };
+    let spec = "Spec == Init /\\ [][Next]_vars /\\ WF_vars(Up)";
+    for (line, after, error) in [
+        ("Init == x = 0 /\\ y = 0", spec, 11),
+        ("vars == <<x, y>>", spec, 11),
+        ("Next == Up \\/ Reset", spec, 11),
+        ("Reset == x' = 0 /\\ UNCHANGED y", "Next == Up \\/ Reset", 7),
+    ] {
+        assert_eq!(
+            read(&moved(line, after), BASE_CONFIG),
+            Err(("Base.tla", error, Undefined)),
+            "{line}"
+        );
+    }
+    let module = moved("High == x = N", "Live == <>High");
+    let inventory = read(&module, BASE_CONFIG).unwrap();
+    assert_eq!(
+        meaning(&inventory, "Live"),
+        Meaning::Unsupported {
+            reason: "the property operand is not a state predicate"
+        }
+    );
+}
+
+#[test]
+fn a_record_field_counts_as_a_reference_to_an_earlier_definition() {
+    // SANY gives Low the level of a state predicate in all of these. The reading here is
+    // conservative, and what it adds is always visible.
+    let module = replaced(BASE, "Low ==", "Zero == 0\nLow ==");
+    let module = replaced(&module, "x <= N", "[Zero |-> x].Zero <= N");
+    let inventory = read(&module, BASE_CONFIG).unwrap();
+    assert_eq!(
+        meaning(&inventory, "Low"),
+        holds_under(Property::Always("Low"))
+    );
+    assert_eq!(
+        meaning(&inventory, "Zero"),
+        Meaning::Fact { role: "operator" }
+    );
+
+    let field = "[Up |-> x].Up <= N";
+    let module = replaced(BASE, "x <= N", field);
+    let inventory = read(&module, BASE_CONFIG).unwrap();
+    assert_eq!(
+        meaning(&inventory, "Low"),
+        Meaning::Unsupported {
+            reason: "the property operand is not a state predicate"
+        }
+    );
+    module_error("x = 0 /\\ y = 0", field, 11, ErrorKind::Level);
+}
+
+#[test]
+fn reserved_words_of_units_and_proofs_are_errors() {
+    use ErrorKind::Syntax;
+    // SANY reads these as units of their own, although they look like a part of Low.
+    for unit in ["USE TRUE", "USE DEF Up", "HIDE DEF Up"] {
+        let text = format!("Low == x <= N\n  {unit}");
+        module_error("Low == x <= N", &text, 10, Syntax);
+        let text = format!("Low == x <= N\n{unit}");
+        module_error("Low == x <= N", &text, 10, Syntax);
+    }
+    // SANY rejects every other module here, because the word is reserved.
+    for word in [
+        "ACTION",
+        "ASSUME",
+        "ASSUMPTION",
+        "AXIOM",
+        "BY",
+        "CONSTANT",
+        "CONSTANTS",
+        "COROLLARY",
+        "DEF",
+        "DEFINE",
+        "DEFS",
+        "EXTENDS",
+        "HAVE",
+        "HIDE",
+        "INSTANCE",
+        "LEMMA",
+        "LOCAL",
+        "MODULE",
+        "NEW",
+        "OBVIOUS",
+        "OMITTED",
+        "ONLY",
+        "PICK",
+        "PROOF",
+        "PROPOSITION",
+        "PROVE",
+        "QED",
+        "RECURSIVE",
+        "STATE",
+        "SUFFICES",
+        "TAKE",
+        "TEMPORAL",
+        "THEOREM",
+        "USE",
+        "VARIABLE",
+        "VARIABLES",
+        "WITH",
+        "WITNESS",
+    ] {
+        module_error("x <= N", &format!("x <= N /\\ {word}"), 9, Syntax);
+        if word != "EXTENDS" {
+            module_error("Live ==", &format!("{word} == 1\nLive =="), 13, Syntax);
+        }
+        module_error("CONSTANT N", &format!("CONSTANTS N, {word}"), 3, Syntax);
+    }
+    // These are ordinary names.
+    for word in ["PARAMETER", "DF", "FACT", "Use", "USED"] {
+        let module = replaced(BASE, "Low ==", &format!("{word} == N\nLow =="));
+        let module = replaced(&module, "x <= N", &format!("x <= {word}"));
+        assert!(read(&module, BASE_CONFIG).is_ok(), "{word}");
+    }
+}
+
+#[test]
+fn symbols_are_split_as_in_tlc() {
+    // TLC exits with 0 for each of these modules, because it reads the hidden fairness.
+    let hidden = with_hidden();
+    for conjunct in [
+        "\\landHidden",
+        "/\\Hidden",
+        "/\\ x \\in{0}\\landHidden",
+        "/\\WF_vars(Up)",
+        "/\\ WF_ vars(Up)",
+        "/\\ WF_\n  vars(Up)",
+    ] {
+        let module = replaced(&hidden, "y = 0\nSpec", &format!("y = 0 {conjunct}\nSpec"));
+        assert_eq!(
+            read(&module, BASE_CONFIG),
+            Err(("Base.tla", 12, ErrorKind::Level)),
+            "{conjunct}"
+        );
+    }
+    // A longer word is another name. TLC exits with 13, as without the conjunct.
+    let module = replaced(&hidden, "Init ==", "NotHidden == TRUE\nInit ==");
+    let module = replaced(&module, "y = 0\nSpec", "y = 0 \\landNotHidden\nSpec");
     assert!(read(&module, BASE_CONFIG).is_ok());
 
     let spec = "Init/\\[][Next]_ vars/\\WF_ vars(Up)";
@@ -1058,20 +1310,20 @@ fn symbols_are_split_as_in_tlc() {
     module_error(
         "WF_vars(Up)",
         "WF_vars(Up)\n  /\\ WF_ vars(Up)",
-        11,
+        13,
         ErrorKind::Duplicate,
     );
 }
 
 #[test]
 fn definitions_in_let_have_no_parameter_list() {
-    // TLC accepts all of these bodies. An infix definition has no parameter list, and its body is
+    // SANY accepts all of these bodies. An infix definition has no parameter list, and its body is
     // read for names and levels like any other.
     for body in [
         "LET F(n) == x <= n IN F(N)",
         "LET f[n \\in 0..N] == x <= n IN f[N]",
     ] {
-        module_error("x <= N", body, 11, ErrorKind::Syntax);
+        module_error("x <= N", body, 9, ErrorKind::Syntax);
     }
     for body in ["LET n == N IN x <= n", "LET a ++ b == a + b IN x ++ 0 <= N"] {
         let module = replaced(BASE, "x <= N", body);
@@ -1081,7 +1333,7 @@ fn definitions_in_let_have_no_parameter_list() {
 
 #[test]
 fn every_other_statement_word_is_an_error() {
-    // TLC accepts the first six. Each of them ends the list before it, so it is not a name.
+    // TLC accepts the first six with BASE. Each word ends the list before it, so it is not a name.
     for statement in [
         "TYPE Low",
         "TYPE_CONSTRAINT Low",
