@@ -296,6 +296,10 @@ fn unsupported_properties_and_assumptions_stay_visible() {
         ("strong_fair", false),
         ("strong_fair take, wait", false),
         ("leads_to state == ready ->", true),
+        ("inevitable state == 1done", true),
+        ("leads_to state == 1ready -> state == done", true),
+        ("leads_to state == ready -> state == 1done", true),
+        ("fair state == 1done", false),
     ] {
         let text = format!("{SCHEDULER}#: id: EXTRA\n{line}\n");
         let inventory = extract(&text).unwrap_or_else(|error| panic!("{line}: {error:?}"));
@@ -397,6 +401,28 @@ fn any_other_line_is_a_located_error() {
             "{line}"
         );
     }
+}
+
+#[test]
+fn the_initial_state_is_one_name() {
+    let text = SCHEDULER.replace("initial ready\n", "initial 1ready\n");
+    assert_ne!(text, SCHEDULER);
+    let line = 1 + text
+        .lines()
+        .position(|line| line.starts_with("initial"))
+        .unwrap();
+    assert_eq!(extract(&text), Err(ExtractError::UnsupportedLine { line }));
+}
+
+#[test]
+fn a_state_is_listed_once() {
+    let text = SCHEDULER.replace("states ready, busy,", "states ready, busy, ready,");
+    assert_ne!(text, SCHEDULER);
+    let line = 1 + text
+        .lines()
+        .position(|line| line.starts_with("states"))
+        .unwrap();
+    assert_eq!(extract(&text), Err(ExtractError::UnsupportedLine { line }));
 }
 
 #[test]

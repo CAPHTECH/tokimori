@@ -59,13 +59,13 @@ fn category_name(category: Category) -> &'static str {
     }
 }
 
-/// Escapes control characters, so that any text stays on one line.
+/// Escapes control characters and line separators, so that any text stays on one line.
 struct OneLine<'a>(&'a str);
 
 impl fmt::Display for OneLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for character in self.0.chars() {
-            if character.is_control() {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
                 write!(f, "{}", character.escape_default())?;
             } else {
                 f.write_char(character)?;

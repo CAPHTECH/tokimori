@@ -437,6 +437,7 @@ fn premises_bind_their_assumptions_to_the_property() {
         ("fa and fb implies eventually(p)", &[weak, strong]),
         ("(fb and fa) implies (eventually(p))", &[weak, strong]),
         ("and { fa, fb, } implies eventually(p)", &[weak, strong]),
+        ("((fa) and ((fb))) implies eventually(p)", &[weak, strong]),
         // `implies` binds more weakly than `and` and `leadsTo`.
         ("fa and fb implies p leadsTo p", &[weak, strong]),
     ] {
@@ -497,6 +498,8 @@ fn other_temporal_formulas_are_unsupported_with_a_reason() {
         ("fa implies fb implies eventually(p)", FORM),
         ("fa and fa implies eventually(p)", FORM),
         ("always(d)", PREDICATE),
+        ("always(d implies eventually(p))", PREDICATE),
+        ("always(p implies eventually(d))", PREDICATE),
         ("fa implies eventually(c)", PREDICATE),
     ] {
         with_property(body, |inventory| is_unsupported(inventory, "t", reason));
@@ -808,6 +811,39 @@ fn an_initial_action_without_an_established_boolean_type_is_unsupported() {
     }
 }
 
+/// The expected reading is the outermost operator in the output of `quint parse`, version 0.35.1.
+#[test]
+fn an_initial_assignment_ends_before_a_weaker_operator() {
+    for (init, is_assignment) in [
+        ("b' = and { b, b }", true),
+        ("b' = or { b, b }", true),
+        ("b' = b.and(b)", true),
+        ("b' = b.or(b)", true),
+        ("b' = (b and b)", true),
+        ("b' = if (b) b else b and b", true),
+        ("b' = r.ok", true),
+        ("f' = i => i and b", true),
+        ("x' = 0 -> 1", false),
+        ("b' = b and b", false),
+        ("b' = b or b", false),
+        ("b' = b iff b", false),
+        ("b' = b implies b", false),
+        ("b' = b.not() and b", false),
+        ("b' = r.ok and b", false),
+    ] {
+        let text = format!(
+            "module m {{ var x: int var b: bool var f: bool => bool var r: {{ ok: bool }}
+  action init = {init} action a = x' = 1 action step = any {{ a }} invariant ok = x >= 0 }}"
+        );
+        let inventory = read(&text, &["ok"], &[]).unwrap();
+        assert_eq!(
+            matches!(meaning(&inventory, "init"), Meaning::Fact { .. }),
+            is_assignment,
+            "{init}"
+        );
+    }
+}
+
 #[test]
 fn a_step_without_named_branches_is_unsupported() {
     const STEP: &str = "the step is not `any` of distinct named actions of this module";
@@ -920,6 +956,41 @@ module m { // val fake = 1\r
         .all(|d| d.location.file == FILE.file));
 }
 
+/// Quint 0.35.1 finds the same declarations.
+#[test]
+fn a_match_ends_after_the_braces_with_its_cases() {
+    const MODULE: [&str; 14] = [
+        "type Phase = Idle | Busy(int)",
+        "type Alias = int",
+        "const N: int",
+        "assume _ = N > 0",
+        "assume bound = N > 0",
+        "pure def amount(p) = match p { | Idle => 0 | Busy(n) => n }",
+        "pure val large = 1_000 + 0xFF + 10",
+        "pure val one = 1",
+        "pure val twice = match match Busy(1) { | Idle => Idle | Busy(n) => Busy(n) } { | Idle => 0 | Busy(n) => n }",
+        "pure val two = 2",
+        "pure val inner = match Busy(1) { | Idle => 0 | Busy(n) => match Idle { | Idle => n | Busy(k) => k } }",
+        "pure val added = 1 + match Idle { | Idle => 0 | Busy(n) => n } + 1",
+        "var x: int",
+        "action init = x' = 0",
+    ];
+    // Nothing but spaces separates the declarations.
+    let text = format!(
+        "module m {{ {} action a = x' = one action step = any {{ a }} invariant t = x >= 0 }}\n",
+        MODULE.join(" ")
+    );
+    let inventory = read(&text, &["t"], &[]).unwrap();
+    let texts: Vec<_> = inventory
+        .declarations
+        .iter()
+        .filter(|d| !d.id.starts_with('$'))
+        .map(|d| d.text)
+        .collect();
+    assert_eq!(texts[..MODULE.len()], MODULE);
+    assert_eq!(texts.len(), MODULE.len() + 3);
+}
+
 #[test]
 fn text_outside_the_supported_structure_is_an_error() {
     let source = |line: &str| {
@@ -935,6 +1006,15 @@ fn text_outside_the_supported_structure_is_an_error() {
         ("val v = (x > 0", 3),
         ("val v = x > 0)", 3),
         ("val v = x # 0", 3),
+        ("val v = x { x }", 3),
+        ("val v = match x { | _ => 0 } { 1 }", 3),
+        ("val v = match x { | _ => 0 } 1", 3),
+        ("val v::w = 1", 3),
+        ("val 1 = 1", 3),
+        ("type T: int", 3),
+        ("assume b", 3),
+        ("var y", 3),
+        ("const N", 3),
         ("unknown v = 1", 3),
         ("action b = x' = 2 all { a }", 3),
         ("val v = \"x", 3),

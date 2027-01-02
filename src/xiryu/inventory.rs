@@ -181,7 +181,11 @@ impl<'a> Reader<'a> {
             return Err(ExtractError::UnsupportedLine { line });
         }
         match directive {
-            "states" => self.states.extend(adapter::state_names(argument)),
+            "states" => {
+                if !adapter::state_names(argument).all(|state| self.states.insert(state)) {
+                    return Err(ExtractError::UnsupportedLine { line });
+                }
+            }
             "initial" => {
                 self.states_used.push((line, argument));
                 self.declare("initial", line, text, Meaning::Fact { role: "initial" })?;

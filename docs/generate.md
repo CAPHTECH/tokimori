@@ -4,8 +4,9 @@
 
 `tokimori::generate` returns the text of a Rust test file for a reviewed [mapping](mapping.md). The
 caller writes the file. Enable the `generate` Cargo feature to call it. The feature is off by default
-and adds no dependencies. The generated file uses the default features only, so ordinary test runs
-do not need the generator.
+and adds no dependencies. The generated text itself uses the default features only, so ordinary test
+runs do not need the generator. A mapped expression or an import can need another feature. For
+example, a model wrapped in `tla::Stuttering` needs `tla`.
 
 `generate(&inventory, &mapping, &config)` returns the text of one file or a list of diagnostics.
 `status(existing, &generated)` says whether an existing file is current and whether it can be
@@ -148,9 +149,8 @@ digit. It is neither `_` nor a word that is a strict or reserved keyword in any 
 word, even inside a literal. A word is a maximal run of letters, digits and underscores, by
 `char::is_alphanumeric`. A test function would otherwise hide an item with the same name from a
 glob import, and the expression would refer to the test. An import such as `use self::name as other;`
-would do the same through an alias. The check does not expand macros or
-normalize Unicode: Rust also reads U+212A, the Kelvin sign, as `K`. An
-invalid name is not also reported as a duplicate. The later declaration in inventory order is the
+would do the same through an alias. Rust reads U+212A, the Kelvin sign, as `K`, and so does this
+check. No other character turns into an ASCII letter, digit or underscore. The check does not expand macros. An invalid name is not also reported as a duplicate. The later declaration in inventory order is the
 duplicate.
 
 `Display` writes one line. Strings use the same quoting as the generated file. A `Mapping`

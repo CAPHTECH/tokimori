@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     iter,
     str::Chars,
@@ -88,7 +89,7 @@ fn properties<'a>(
 
 /// Returns every word in a mapped expression or an import. A test with such a name would hide an
 /// item that an expression takes from a glob import, or an import would give the test an alias.
-fn words<'a>(mapping: &Mapping<'a>, config: &Config<'a>) -> HashSet<&'a str> {
+fn words<'a>(mapping: &Mapping<'a>, config: &Config<'a>) -> HashSet<Cow<'a, str>> {
     let atoms = mapping.predicates.iter().map(|row| row.atom);
     let actions = mapping.actions.iter().map(|row| row.rust);
     iter::once(mapping.model)
@@ -96,7 +97,18 @@ fn words<'a>(mapping: &Mapping<'a>, config: &Config<'a>) -> HashSet<&'a str> {
         .chain(actions)
         .chain(config.imports.iter().copied())
         .flat_map(|text| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .map(as_rust_reads_it)
         .collect()
+}
+
+/// Rust normalizes identifiers to NFC. That turns the Kelvin sign into `K`, and no other character
+/// into an ASCII letter, digit or underscore. Test names have only those.
+fn as_rust_reads_it(word: &str) -> Cow<'_, str> {
+    if word.contains('\u{212a}') {
+        word.replace('\u{212a}', "K").into()
+    } else {
+        word.into()
+    }
 }
 
 fn triggers<'a>(

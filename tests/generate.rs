@@ -485,6 +485,23 @@ fn test_names_are_unique_plain_identifiers() {
         text(&(inventory, mapping, config));
     }
 
+    // Rust reads the Kelvin sign as `K`, so `\u{212a}` names the test.
+    let kelvin = [InvalidTestName {
+        declaration: "P-ONCE",
+        test: "K",
+    }];
+    for (expression, import) in [
+        ("\u{212a}", "use z::*;"),
+        ("Outbox", "use self::\u{212a} as limit;"),
+    ] {
+        let found = rejected(|_, m, c| {
+            m.tests[1].test = "K";
+            m.model = expression;
+            c.imports.push(import);
+        });
+        assert_eq!(found, kelvin);
+    }
+
     // The later declaration in the inventory is the duplicate, wherever its row is.
     let duplicate = |reverse: bool| {
         rejected(|_, m, _| {
