@@ -113,6 +113,8 @@ fn is_test_name(name: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         && !RESERVED.contains(&name)
+        // The file defines this constant in the same namespace.
+        && name != "TOKIMORI_LIMITS"
 }
 
 /// Whether the text stays in the place of one expression on one line. The compiler checks the rest.

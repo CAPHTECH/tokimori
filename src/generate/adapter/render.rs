@@ -58,6 +58,16 @@ pub(super) fn render<'a>(
 /// A declared assumption and its declaration ID.
 type Assumed<'a> = (&'a str, Assumption<'a>);
 
+/// The parts of one test that depend on the form of its property.
+struct Check {
+    /// The locals bound after `model`.
+    names: &'static str,
+    /// The mapped expressions for these locals. They are evaluated before any local is in scope.
+    values: String,
+    /// The statements after the evidence.
+    statements: String,
+}
+
 /// The inputs by name. Only the inventory decides an order.
 struct Rows<'i, 'a> {
     model: &'a str,
@@ -168,11 +178,15 @@ impl<'i, 'a> Rows<'i, 'a> {
         let comments = self.comments(declaration, property, scope, binding, assumptions)?;
         let file = declaration.location.file;
         let revision = find(&self.revisions, file, Subject::Source(file))?;
-        let body = self.check(id, property, scope, assumptions)?;
+        let check = self.check(id, property, scope, assumptions)?;
         Ok(format!(
             "
 {comments}#[test]
 fn {test}() {{
+    let (model, {names}) = (
+        // Model
+        &{model},
+{values}    );
     let evidence = tokimori_generated::Evidence {{
         requirements: &[{requirements}],
         declaration: {id},
@@ -180,8 +194,7 @@ fn {test}() {{
         revision: {revision},
         formula: {formula},
     }};
-    let model = &{model};
-{body}}}
+{statements}}}
 ",
             test = binding.test,
             requirements = quoted_list(&binding.requirement_ids),
@@ -190,6 +203,9 @@ fn {test}() {{
             revision = Quoted(revision),
             formula = Quoted(binding.formula),
             model = self.model,
+            names = check.names,
+            values = check.values,
+            statements = check.statements,
         ))
     }
 
@@ -265,15 +281,15 @@ fn {test}() {{
         find(&self.predicates, name, Subject::Predicate(name)).map(|row| row.atom)
     }
 
-    /// Returns the statements that check the property of this declaration.
+    /// Returns the parts of the test that depend on the form of the property.
     fn check(
         &self,
         declaration: &'a str,
         property: &Property<'a>,
         scope: Scope,
         assumptions: &[Assumed<'a>],
-    ) -> Result<String, Diagnostic<'a>> {
-        let (subject, outcome) = match *property {
+    ) -> Result<Check, Diagnostic<'a>> {
+        let mut check = match *property {
             Property::Always(name) => self.formula(name, ".globally()")?,
             Property::Never(name) => self.formula(name, ".not().globally()")?,
             Property::Eventually(name) => self.formula(name, ".eventually()")?,
@@ -284,19 +300,23 @@ fn {test}() {{
             Property::Reachable(name) => return self.reachability(name),
             Property::Formula { .. } => return Err(Diagnostic::UnsupportedFormula { declaration }),
         };
-        let options = self.options(scope, assumptions)?;
-        Ok(format!("{subject}{options}{outcome}"))
+        check.values.push_str(&self.fairness(assumptions)?);
+        check.statements.insert_str(0, &options(scope));
+        Ok(check)
     }
 
-    fn formula(&self, name: &'a str, operators: &str) -> Result<(String, String), Diagnostic<'a>> {
+    fn formula(&self, name: &'a str, operators: &str) -> Result<Check, Diagnostic<'a>> {
         let atom = self.atom(name)?;
-        let subject = format!("    let property = ::tokimori::atom({atom}){operators};\n");
-        let outcome =
-            "    let result = ::tokimori::check_fair_with_options(model, &property, &fairness, options);
+        Ok(Check {
+            names: "property, fairness",
+            values: format!("        // Property\n        ::tokimori::atom({atom}){operators},\n"),
+            statements:
+                "    let result = ::tokimori::check_fair_with_options(model, &property, &fairness, options);
     let verdict = evidence.completed(result);
     evidence.expect_holds(model, verdict);
-";
-        Ok((subject, outcome.to_string()))
+"
+                .to_string(),
+        })
     }
 
     fn response(
@@ -304,7 +324,7 @@ fn {test}() {{
         declaration: &'a str,
         trigger: &'a str,
         response: &'a str,
-    ) -> Result<(String, String), Diagnostic<'a>> {
+    ) -> Result<Check, Diagnostic<'a>> {
         let expected = match self.triggers.get(declaration) {
             Some(Trigger::Unreachable) => "Unreachable",
             Some(Trigger::ReachableWithoutFairContinuation) => "ReachableWithoutFairContinuation",
@@ -312,70 +332,54 @@ fn {test}() {{
             None => return Err(Diagnostic::MissingTrigger { declaration }),
         };
         let (trigger, response) = (self.atom(trigger)?, self.atom(response)?);
-        let subject = format!("    let trigger = {trigger};\n    let response = {response};\n");
-        let outcome = format!(
-            "    let result =
+        Ok(Check {
+            names: "trigger, response, fairness",
+            values: format!(
+                "        // Trigger\n        {trigger},\n        // Response\n        {response},\n"
+            ),
+            statements: format!(
+                "    let result =
         ::tokimori::check_response_fair_with_options(model, trigger, response, &fairness, options);
     let report = evidence.completed(result);
     evidence.expect_holds(model, report.verdict);
     evidence.expect_trigger(model, report.trigger, \"{expected}\");
 "
-        );
-        Ok((subject, outcome))
+            ),
+        })
     }
 
-    fn reachability(&self, name: &'a str) -> Result<String, Diagnostic<'a>> {
+    fn reachability(&self, name: &'a str) -> Result<Check, Diagnostic<'a>> {
         let atom = self.atom(name)?;
-        Ok(format!(
-            "    let target = {atom};
-    let result = ::tokimori::find_state_with_limits(model, target, TOKIMORI_LIMITS);
+        Ok(Check {
+            names: "target",
+            values: format!("        // Target\n        {atom},\n"),
+            statements:
+                "    let result = ::tokimori::find_state_with_limits(model, target, TOKIMORI_LIMITS);
     let path = evidence.completed(result);
     evidence.expect_reachable(model, path);
 "
-        ))
+                .to_string(),
+        })
     }
 
-    /// Returns the statements that select the eligible executions.
-    fn options(&self, scope: Scope, assumptions: &[Assumed<'a>]) -> Result<String, Diagnostic<'a>> {
-        let fairness = self.fairness(assumptions)?;
-        let terminal = match scope.terminal {
-            TerminalSemantics::Stutter => "Stutter",
-            TerminalSemantics::InfinitePathsOnly => "InfinitePathsOnly",
-        };
-        let idling = match scope.idling {
-            Idling::AsModeled => "",
-            Idling::AtEveryState => {
-                "    evidence.expect_idling(model, &fairness, TOKIMORI_LIMITS);\n"
-            }
-        };
-        Ok(format!(
-            "    let fairness = [{fairness}];
-    let options = ::tokimori::CheckOptions {{
-        terminal: ::tokimori::TerminalSemantics::{terminal},
-        limits: TOKIMORI_LIMITS,
-    }};
-{idling}"
-        ))
-    }
-
-    /// Returns the elements of the fairness array.
+    /// Returns the fairness array in the tuple of mapped expressions.
     fn fairness(&self, assumptions: &[Assumed<'a>]) -> Result<String, Diagnostic<'a>> {
-        let mut out = String::new();
+        let mut elements = String::new();
         for &(id, assumption) in assumptions {
             let (variant, expression) = match assumption {
                 Assumption::Justice(name) => ("Justice", self.atom(name)?),
                 Assumption::Weak(name) => ("Weak", self.rust_action(name)?),
                 Assumption::Strong(name) => ("Strong", self.rust_action(name)?),
             };
-            out.push_str(&format!(
-                "\n        // {}\n        ::tokimori::Fairness::{variant}({expression}),",
+            elements.push_str(&format!(
+                "\n            // {}\n            ::tokimori::Fairness::{variant}({expression}),",
                 Quoted(id)
             ));
         }
-        if !out.is_empty() {
-            out.push_str("\n    ");
+        if !elements.is_empty() {
+            elements.push_str("\n        ");
         }
-        Ok(out)
+        Ok(format!("        // Fairness\n        [{elements}],\n"))
     }
 
     fn rust_action(&self, name: &'a str) -> Result<&'a str, Diagnostic<'a>> {
@@ -453,6 +457,25 @@ fn executions(property: &Property<'_>, scope: Scope) -> String {
         Idling::AtEveryState => "every state can idle",
     };
     format!("{terminal}, {idling}")
+}
+
+/// Returns the statements that select the eligible executions.
+fn options(scope: Scope) -> String {
+    let terminal = match scope.terminal {
+        TerminalSemantics::Stutter => "Stutter",
+        TerminalSemantics::InfinitePathsOnly => "InfinitePathsOnly",
+    };
+    let idling = match scope.idling {
+        Idling::AsModeled => "",
+        Idling::AtEveryState => "    evidence.expect_idling(model, &fairness, TOKIMORI_LIMITS);\n",
+    };
+    format!(
+        "    let options = ::tokimori::CheckOptions {{
+        terminal: ::tokimori::TerminalSemantics::{terminal},
+        limits: TOKIMORI_LIMITS,
+    }};
+{idling}"
+    )
 }
 
 fn limits(limits: &Limits) -> String {
