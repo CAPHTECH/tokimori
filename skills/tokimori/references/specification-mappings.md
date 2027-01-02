@@ -1,0 +1,27 @@
+# Check a mapping from specification declarations to tests
+
+Use this reference when a specification has several declarations or assumptions and the tests must account for all of them. `tokimori::mapping` is part of the default features and works for any source, including a plain requirement list. [Mapping contract](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/mapping.md)
+
+## Build the two sides separately
+
+1. **Inventory.** List every declaration in scope with its file, revision, ID, line, text and meaning. Use an adapter if the language has one. Otherwise write the list from the source. Do not derive it from the existing tests, because that hides omissions.
+2. **Mapping.** Record the Rust model, the observation for each predicate, the action for each fairness assumption, and the test, scope and assumptions for each property. Repeat the reviewed revision, line and text, so that a later edit is reported as stale.
+3. **Validation.** Run `tokimori::mapping::validate` in a test. Resolve each diagnostic from the specification or the review. Do not edit the inventory to silence one.
+
+Keep a declaration without an exact Rust meaning as `Meaning::Unsupported` and report it. Validation then fails on purpose. Do not weaken strong fairness, drop an assumption, or change the scope to make a mapping complete.
+
+## Review what validation cannot see
+
+- The inventory lists everything, and each meaning is right.
+- Each Rust expression observes the intended state. An action has the same enablement and occurrence as the source action.
+- The test uses the formula, scope and assumptions that its binding records.
+
+## Report three separate results
+
+| Result | What it says |
+|---|---|
+| Mapping validation | The records are complete and consistent. |
+| Model-checking verdict | The property holds or fails on the Rust model, in the recorded scope and under the recorded assumptions. |
+| Replay | One recorded execution exists in the Rust model. |
+
+A complete mapping does not show that the implementation satisfies a property. Include unsupported declarations and open review points in the report.

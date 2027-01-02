@@ -35,6 +35,7 @@ jobs:
           cargo +stable run --example shortest --locked
           cargo +stable run --example mapping --locked
           cargo +stable run --example delivery --features xiryu --locked
+          cargo +stable run --example xiryu_fairness --features xiryu --locked
       - name: Build documentation
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -100,3 +101,5 @@ jobs:
           python3 -B tools/bench_reuse.py --states 64 --warmups 0 --samples 1 >/dev/null
       - name: Cross-check three-state graphs and terminal controls
         run: python3 tools/check_state_machine.py
+      - name: Compare fairness-aware extraction with xiryu
+        run: python3 tools/check_xiryu_fairness.py
