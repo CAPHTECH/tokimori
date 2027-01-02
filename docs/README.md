@@ -18,6 +18,7 @@ This is the expected result for the faulty version in the [delivery design examp
 | Start developing or run quantitative checks on the Rust code | [Agent instructions](../AGENTS.md) · [Development harness](development.md) |
 | Give an AI agent a formal specification and existing Rust code so it can write tests | [Rules for translating specifications into tests](spec-to-test.md) |
 | Set up an agent to write Tokimori tests in your Rust project | [Tokimori skill](../skills/tokimori/SKILL.md) |
+| Check that every specification declaration has a current, reviewed binding to Rust | [Specification-to-test mappings](mapping.md) · [Runnable example](../examples/mapping.rs) |
 | Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
 | Inspect a response result, replay a witness, find an unexpected stop, or inspect search counts | [Runnable diagnostics example](../examples/diagnostics.rs) |
 | Export a Rust counterexample for xiryu or interpret the per-declaration report | [xiryu integration](xiryu.md) · [Specification-to-test rules](spec-to-test.md) |
