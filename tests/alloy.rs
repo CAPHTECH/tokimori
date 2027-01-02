@@ -286,6 +286,28 @@ fn a_scope_is_recorded_only_if_it_is_effective() {
             "abstract sig M extends A {} lone sig X, Y extends M {} abstract sig A {} lone sig L extends A {}",
             " for 2 A",
         ),
+        // The number arrives through a parent with one extension. Alloy 6.2.0 excludes an atom in
+        // both `X` and `Y` in the first order and admits it in the second.
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 2 A",
+        ),
+        (
+            "abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {} abstract sig A {}",
+            " for 2 A",
+        ),
+        (
+            "abstract sig A {} abstract sig B extends A {} abstract sig M extends B {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 3 but exactly 2 A",
+        ),
+        (
+            "abstract lone sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 3",
+        ),
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 3 but 2 M",
+        ),
         // The Analyzer rejects these.
         ("sig A {} sig B {}", " for 2 A"),
         ("sig A {} sig B in A {}", " for 3 but 1 B"),
@@ -323,6 +345,19 @@ fn a_scope_is_recorded_only_if_it_is_effective() {
         (
             "abstract sig A {} lone sig L extends A {} abstract sig M extends A {} lone sig X, Y extends M {}",
             " for 2 A, 2 M",
+        ),
+        // No number comes from above, or the numbers below leave no extension without one.
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 2",
+        ),
+        (
+            "abstract sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {} lone sig X, Y extends N {}",
+            " for 2 A, 2 N",
+        ),
+        (
+            "abstract sig A {} abstract sig M extends A {} sig L, N extends M {} sig X, Y extends N {}",
+            " for 2 A",
         ),
         // Alloy itself rejects an entry that contradicts a multiplicity.
         ("sig A {} one sig B {}", " for 3 but 3 B"),
@@ -559,6 +594,9 @@ fun next_a: set T { A' }
 fun plain: set T { A }
 pred Both[x, y: set T] { some x' and some y' }
 fun both_of[x, y: set T]: set T { x' + y' }
+fun pairs[x: set T]: T -> T { x' -> T }
+fun meet[x, y: set T]: set T { x & y }
+pred Within[x: { a, b: T | a = b }] { some x' }
 pred Counted[i: Int, x: set T] { some i and some x' }
 pred Nested { A'' = A }
 pred Calls { Nested }
@@ -584,9 +622,12 @@ pred Calls { Nested }
         "(P or after (some A))",
         "(NextSome[A] or A' = A)",
         "(let x = A | some x)",
-        "(Both[A, T.n] or this/Both[this/A, { t: T | t in A }])",
-        "(Both[A][T.n] and both_of[A, A] = A)",
-        "(Counted[#{ a, b: T | a = b }, A])",
+        "(Both[A, T.n] or this/Both[this/A, T - (A & T)] and both_of[A, A] = A)",
+        "(Counted[#A, T.^n] or Counted[1, A + meet[A, this/plain]])",
+        "(all a: T, b: A | Both[a, b.~n])",
+        "(one t: T | t.n' != t and { x: A' | x in A } = A => no A')",
+        "(A'.(pairs[A]) = T)",
+        "(next_a[] = A and meet[A', T] = A)",
     ] {
         assert_eq!(
             meaning(body),
@@ -626,9 +667,36 @@ pred Calls { Nested }
         "(Both[A][A'])",
         "((both_of[A])[A'] = A)",
         "((Both[A])[A])",
-        // The quantifier is one argument with a comma.
+        "(Both[A][A])",
+        "(pairs[A][A'] = T)",
+        // The quantifier is one argument with a comma. Alloy 6.2.0 reads the first two as `some A''`.
         "((Counted[sum a, b: T | 1])[A'])",
+        "((Counted[sum a, b: T { 1 }])[A'])",
+        "((Counted[#{ a, b: T | a = b }])[A'])",
+        "((Counted[(sum a, b: T { 1 })])[A'])",
+        "((Counted[meet[A, T]])[A'])",
+        // Arguments outside the list of accepted parts. Alloy itself rejects some of these.
+        "(Changes[{ t: T | t in A }])",
+        "(Changes[let x = A | x])",
+        "(Changes[n[A]])",
+        "(Changes[meet[A]])",
+        "(Changes[meet[A][T]])",
+        "(Changes[(A, T)])",
+        "(Changes[A => T else A])",
+        "(Changes[])",
+        "(Both[A, ])",
+        "(Both[A, T, T])",
+        "(Counted[A = T, A])",
+        // The comma belongs to the type of the only parameter.
+        "(Within[n])",
+        "(next_a[A] = A)",
+        "(meet'[A, T] = A)",
         "(other/Changes[A])",
+        // Symbols outside the list, and `let` without a next-state binding.
+        "(@A' = A)",
+        "(let x = A | x' = x)",
+        "(other/A' = A)",
+        "(A'.this/next_of[A] = A)",
         // Harmless here, but the guide excludes every dot before the name.
         "(some n.next_of[A])",
         "Nested",
@@ -663,6 +731,15 @@ fn unsupported_constraints_prevent_reachability() {
         ("fact J { always eventually Q }", false),
         ("fact J { eventually Q }", false),
         ("fact J { always (A'' = A) }", false),
+        // Alloy 6.2.0 reads the first fact as `A'' = A`.
+        (
+            "pred c[i: Int, x: set A] { x' = A }\nfact J { always ((c[sum a, b: A { 1 }])[A']) }",
+            false,
+        ),
+        (
+            "pred c[x: set A] { x' = A }\nfact J { always (c[A]) }",
+            true,
+        ),
         ("sig B { var f: lone B } { always eventually no f }", false),
         ("fact J { always (A' = A or no A) }", true),
         // A predicate that nothing uses does not matter.

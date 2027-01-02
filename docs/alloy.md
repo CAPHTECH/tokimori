@@ -119,24 +119,39 @@ Alloy does not always use the numbers as written. The adapter reports `$scope` a
 where the text does not show the effective scope. The rules follow the `ScopeComputer` of Alloy
 6.2.0.
 
-A signature has its own bound in these cases.
-
-- The scope has an entry for it.
-- It has `one` or `lone` and no `var`. Its bound is then 1.
-- It is `abstract`, it has extensions, and every direct extension has its own bound. The extensions
-  then determine its size.
+A signature has a *number* if the scope has an entry for it, or if it has `one` or `lone` and no `var`.
+The number is then 1 unless there is an entry. A signature is *determined* if it is `abstract`, has no
+number, has extensions, and every direct extension has a number or is determined itself. Its
+extensions then fix its size. A signature has its own bound if it has a number or is determined.
 
 An overall number, or the default of 3, applies to each top-level signature without its own bound.
-An extension without its own bound has no limit besides its parent's. The scope is `Unsupported` in
-these cases.
+An extension without its own bound has no limit besides its parent's. The scope is a `Fact` only if
+all of these conditions hold.
 
-| Case | What Alloy does | Example |
-|---|---|---|
-| The extensions must have more atoms than the signature's number. An `exactly` entry requires its number, and a static `one` requires 1. | It raises the signature's scope. | `sig A {}` and `one sig B, C extends A {}` with `exactly 1 A` admit two atoms. |
-| An `abstract` signature has some direct extensions with their own bound and some without. | It can limit the remaining extension to the difference. | `abstract sig A {}`, `lone sig L extends A {}` and `sig B extends A {}` with `3` exclude three atoms of `B`. |
-| An `abstract` signature has an entry, `one` or `lone`, and several direct extensions that all have their own bound. At least one of them has it only from its own extensions. | Depending on the order of the declarations, it can limit that extension to the difference. | `abstract sig A {}`, `lone sig L extends A {}`, `abstract sig M extends A {}` and `lone sig X, Y extends M {}` with `2 A` exclude `some X and some Y`. They admit it if `M` comes before `A`. |
-| No number applies to a top-level signature without its own bound. | It rejects the command. | `sig A {}` and `sig B {}` with `2 A` |
-| An entry or `extends` names a signature declared with `in`, or `extends` is cyclic or names no signature of the module. | It rejects the module or the command. | `sig B in A {}` with `1 B` |
+1. Every signature with a number, and every top-level signature with the overall number or the
+   default, has room for the atoms that its extensions must have. An `exactly` entry requires its
+   number, and a static `one` requires 1. Otherwise Alloy raises the scope. For example, `sig A {}`
+   and `one sig B, C extends A {}` with `exactly 1 A` admit two atoms.
+2. Every `abstract` signature with several direct extensions has one of these shapes.
+   - Each direct extension has a number.
+   - No signature below it has a number.
+   - It is determined, and no signature above it has a number.
+3. Every top-level signature has its own bound, or there is an overall number or the default.
+   Otherwise Alloy rejects the command.
+4. No entry or `extends` names a signature declared with `in`, and `extends` is not cyclic and names
+   a signature of the module. Otherwise Alloy rejects the module or the command.
+
+The second condition excludes a hidden limit. If an `abstract` signature has a scope and exactly one
+direct extension still has none, Alloy gives that extension the difference to the other extensions.
+Whether this happens can depend on the order of the declarations. For example, `abstract sig A {}`,
+`lone sig L extends A {}`, `abstract sig M extends A {}` and `lone sig X, Y extends M {}` with `2 A`
+exclude `some X and some Y`, unless `M` comes before `A`.
+
+The three shapes are safe in every order. In the first, no extension lacks a scope. In the second, all
+extensions lack one until they receive the parent's scope in the same phase. In the third, no number
+can come from above before the sums of the extensions have passed upwards. An `abstract` signature
+with one direct extension passes its own scope on, which excludes nothing. The conditions also reject
+some harmless scopes. Add entries for the extensions, or remove the entry above them.
 
 The adapter does not compare an entry with the signature's own multiplicity, and `$scope` stays a
 `Fact`. Alloy itself reports an error if the entry for a static `one` signature is not 1, if the entry
@@ -144,9 +159,8 @@ for a static `lone` signature is more than 1, or if the entry for a `some` signa
 signature is 0. `var one` and `var lone` signatures can have larger entries, which Alloy uses as
 written.
 
-The first rule applies at every level, and to the default of 3. It does not apply to a signature
-whose size its extensions determine. An enumeration such as `abstract sig A {}` with
-`one sig B, C, D, E extends A {}` is supported. It has four atoms under every scope.
+An enumeration such as `abstract sig A {}` with
+`one sig B, C, D, E extends A {}` is determined. It has four atoms under every scope.
 
 ### Time horizon of a static command
 
@@ -221,21 +235,36 @@ to the one after the next. No set of transitions between the same states express
 from outside the brackets after the name. With `pred q[x, y: set A] { some x' and some y' }`, both
 `(q[B])[A']` and `A'.(q[B])` contain `some A''`.
 
-The adapter does not resolve expressions. It accepts a text only if these rules exclude nesting. A
+The adapter does not resolve expressions. It accepts only the following forms, which cannot nest. A
 text is *next-state* if it contains the prime or `after`, or mentions a next-state predicate or
-function.
+function. It observes one step if all of these conditions hold.
 
-- It contains no other temporal operator.
-- Each prime directly follows a name, and the name is not a next-state function. Write `A' + B'` for
-  `(A + B)'`.
-- If it contains `after`, it contains nothing else that is next-state, and only one `after`. Put the
-  `after` into a predicate of its own to combine it.
-- A next-state text does not contain `let`.
-- A next-state predicate or function is not written after a dot. It has no path other than `this/`. If
-  it has parameters, it receives all its arguments in the square brackets that directly follow its
-  name, as in `q[A, B]` or `q[A][B]`. These brackets contain nothing next-state. Outside nested
-  brackets they contain no `|`, because the commas of a quantifier do not separate arguments.
-- Each next-state predicate or function that it mentions follows the same rules.
+- **Tokens.** It contains only names, numbers, `after`, the words `some`, `lone`, `one`, `in`, `int`
+  and `Int`, the words that begin or extend a declaration (`var`, `abstract`, `sig`, `extends`, `pred`
+  and `fun`), and the symbols `'`, `+`, `-`, `&`, `.`, `,`, `:`, `|`, `=`, `!`, `<`, `>`, `#`, `~`,
+  `^`, `*`, `=>`, `->` and brackets. It contains `/` only in `this/`. This excludes `let` and every
+  other temporal operator.
+- **Prime.** Each prime directly follows a name. The name is not next-state, and not a predicate or
+  function with parameters. Write `A' + B'` for `(A + B)'`.
+- **`after`.** If it contains `after`, it contains nothing else that is next-state, and only one
+  `after`. Put the `after` into a predicate of its own to combine it.
+- **Calls.** Each next-state predicate or function that it mentions observes one step itself. It does
+  not follow a dot, also not with `this/` in between. With parameters, it is a complete call as
+  described below. Without parameters, no bracket follows except `[]`.
+
+A complete call is `Name[Argument, …]` with exactly one argument for each parameter, and no further
+`[` after it. The declared parameters contain only names, `some`, `lone`, `one`, `int`, `Int` and the
+symbols `,`, `:`, `.`, `+`, `-`, `&` and `->`. An argument is not empty and contains only these parts.
+
+- Names and numbers, also with `this/` before the name. The name is not next-state, and not a
+  predicate or function with parameters.
+- The symbols `.`, `+`, `-`, `&`, `->`, `~`, `^`, `*` and `#`, and parentheses without a comma.
+- Complete calls of predicates and functions that are not next-state.
+
+An argument therefore contains no quantifier, comprehension, brace or `let`, and every comma in a call
+separates two arguments. A next-state call thus has all its arguments, and each observes one state.
+Variables of quantifiers and comprehensions keep their value in the next state. So neither a prime nor
+`after` applies to an expression that already observes the next state.
 
 The prime applies to the name before it and binds more tightly than every other operator, so
 `w.job'` is `w.(job')`.
