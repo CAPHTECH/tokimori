@@ -15,7 +15,12 @@ include = ["/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src/**", "/tests/*
 all-features = true
 
 [features]
+alloy = []
 xiryu = []
+
+[[example]]
+name = "alloy"
+required-features = ["alloy"]
 
 [workspace]
 resolver = "2"
