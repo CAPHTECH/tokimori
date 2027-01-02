@@ -34,7 +34,8 @@ pub(super) fn direct_temporal(text: &[&str]) -> Temporal {
 /// A predicate or function.
 struct Callable {
     kind: ItemKind,
-    parameters: usize,
+    /// The number of parameters, or `None` if their list is not simple enough to count them.
+    arity: Option<usize>,
     /// The callables that its text mentions.
     mentions: Vec<usize>,
     /// Includes the operators of the callables it depends on.
@@ -67,7 +68,7 @@ impl<'a> Callables<'a> {
             let text = text(*name, &item.span);
             let callable = Callable {
                 kind: item.kind,
-                parameters: count_separated(&texts(tokens, &item.parameters)),
+                arity: arity(&texts(tokens, &item.parameters)),
                 mentions: callables.mentions(&text).collect(),
                 temporal: direct_temporal(&text),
             };
@@ -144,98 +145,167 @@ impl<'a> Callables<'a> {
         let callable = &self.list[*self.names.get(name)?];
         let accepted = operator(name) == Temporal::State
             && callable.kind == ItemKind::Predicate
-            && callable.parameters == 0
+            && callable.arity == Some(0)
             && callable.temporal <= limit;
         accepted.then_some(*name)
     }
 
-    /// Whether the rules in `docs/alloy.md#one-step` exclude a nested prime or `after`. The text
-    /// has no other temporal operator.
+    /// Whether a text has one of the forms in `docs/alloy.md#one-step`, which cannot nest. This
+    /// matters only for a text that is next-state.
     fn observes_one_step(&self, text: &[&str]) -> bool {
-        let count = |found: &dyn Fn(&str) -> bool| text.iter().filter(|word| found(word)).count();
-        let after = count(&|word| word == "after");
-        let other = count(&|word| word != "after" && self.is_next_state(word));
-        if after > 0 {
-            return after == 1 && other == 0 && !text.contains(&"let");
-        }
-        if other > 0 && text.contains(&"let") {
+        let after = text.iter().filter(|word| **word == "after").count();
+        let next_state = text.iter().filter(|word| self.is_next_state(word)).count();
+        if after > 0 && next_state > 1 {
             return false;
         }
         text.iter().enumerate().all(|(index, word)| match *word {
-            "'" => index > 0 && is_name(text[index - 1]) && !self.is_next_state(text[index - 1]),
-            word if self.is_next_state(word) => self.is_plain_call(text, index),
-            _ => true,
+            "after" => true,
+            "'" => index > 0 && self.can_take_prime(text[index - 1]),
+            "/" => index > 0 && text[index - 1] == "this",
+            word if self.is_next_state(word) => self.is_call(text, index),
+            word => is_step_token(word),
         })
     }
 
     fn is_next_state(&self, word: &str) -> bool {
         operator(word) == Temporal::Step
             || self
-                .names
                 .get(word)
-                .is_some_and(|index| self.list[*index].temporal >= Temporal::Step)
+                .is_some_and(|callable| callable.temporal >= Temporal::Step)
     }
 
-    /// Whether the callable at `index` receives every argument in the brackets after its name, and
-    /// no argument is next-state. Alloy also takes arguments from `A.p`, `A.(p[B])` and
-    /// `(p[B])[A]`, so a call with missing arguments is not accepted.
-    fn is_plain_call(&self, text: &[&str], index: usize) -> bool {
-        let before = match &text[..index] {
-            [before @ .., "this", "/"] => before,
-            [.., "/"] => return false,
-            before => before,
-        };
-        if before.last() == Some(&".") {
+    fn get(&self, word: &str) -> Option<&Callable> {
+        self.names.get(word).map(|index| &self.list[*index])
+    }
+
+    fn can_take_prime(&self, word: &str) -> bool {
+        let has_parameters = |callable: &Callable| callable.arity != Some(0);
+        is_name(word) && !self.is_next_state(word) && !self.get(word).is_some_and(has_parameters)
+    }
+
+    /// Whether the next-state callable at `index` has no dot before it and all its arguments in
+    /// the brackets after it.
+    fn is_call(&self, text: &[&str], index: usize) -> bool {
+        let (before, after) = (&text[..index], &text[index + 1..]);
+        if let [.., "."] | [.., ".", "this", "/"] = before {
             return false;
         }
-        let mut supplied = 0;
-        let mut rest = &text[index + 1..];
-        while rest.first() == Some(&"[") {
-            let Some(length) = self.state_arguments(rest) else {
-                return false;
-            };
-            supplied += count_separated(&rest[1..length - 1]);
-            rest = &rest[length..];
+        match self.get(text[index]).and_then(|callable| callable.arity) {
+            Some(0) => {
+                let rest = after.strip_prefix(&["[", "]"]).unwrap_or(after);
+                !matches!(rest.first(), Some(&("[" | "(" | "{")))
+            }
+            Some(arity) => self.is_complete(after, arity),
+            None => false,
         }
-        let callable = self.names.get(text[index]).map(|index| &self.list[*index]);
-        callable.is_some_and(|callable| supplied >= callable.parameters)
     }
 
-    /// Returns the length of the brackets at the start of the text, or `None` if they contain
-    /// anything next-state or a quantifier, whose commas do not separate arguments.
-    fn state_arguments(&self, text: &[&str]) -> Option<usize> {
-        let mut depth = 0_usize;
-        for (index, word) in text.iter().enumerate() {
-            match *word {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                "|" if depth == 1 => return None,
-                word if self.is_next_state(word) => return None,
-                _ => {}
-            }
-            if depth == 0 {
-                return Some(index + 1);
-            }
+    /// Whether the text begins with brackets that hold one argument for each parameter, each of
+    /// them built only from accepted parts of one state.
+    fn is_complete(&self, text: &[&str], arity: usize) -> bool {
+        if text.first() != Some(&"[") {
+            return false;
         }
-        None
+        // The arguments still missing in each open call, or `None` for a parenthesis.
+        let mut open = vec![Some(arity)];
+        let mut index = 1;
+        while let Some(word) = text.get(index) {
+            let next = text.get(index + 1).copied();
+            let is_empty = matches!(text[index - 1], "[" | "," | "(");
+            match (*word, open.last_mut()) {
+                ("(", _) => open.push(None),
+                (")", Some(None)) if !is_empty => {
+                    open.pop();
+                }
+                (",", Some(Some(missing))) if !is_empty && *missing > 1 => *missing -= 1,
+                ("]", Some(Some(1))) if !is_empty && next != Some("[") => {
+                    open.pop();
+                    if open.is_empty() {
+                        return true;
+                    }
+                }
+                ("/", _) if text[index - 1] == "this" && next.is_some_and(is_name) => {}
+                ("." | "+" | "-" | "&" | "->" | "~" | "^" | "*" | "#", _) => {}
+                (word, _) if is_number(word) => {}
+                (word, _) if is_name(word) && !self.is_next_state(word) => {
+                    match self.get(word).map_or(Some(0), |callable| callable.arity) {
+                        Some(0) => {}
+                        Some(arity) if next == Some("[") => {
+                            open.push(Some(arity));
+                            index += 1;
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+            index += 1;
+        }
+        false
     }
 }
 
-/// Counts the parts between the commas that are not in brackets.
-fn count_separated(text: &[&str]) -> usize {
-    let mut depth = 0_usize;
-    let mut commas = 0;
-    for word in text {
-        match *word {
-            "(" | "[" | "{" => depth += 1,
-            ")" | "]" | "}" => depth = depth.saturating_sub(1),
-            "," if depth == 0 => commas += 1,
-            _ => {}
-        }
+/// Whether a next-state text can contain this token anywhere.
+fn is_step_token(word: &str) -> bool {
+    is_name(word)
+        || is_number(word)
+        || matches!(
+            word,
+            "some"
+                | "lone"
+                | "one"
+                | "in"
+                | "int"
+                | "Int"
+                | "var"
+                | "abstract"
+                | "sig"
+                | "extends"
+                | "pred"
+                | "fun"
+                | "+"
+                | "-"
+                | "&"
+                | "."
+                | ","
+                | ":"
+                | "|"
+                | "="
+                | "!"
+                | "<"
+                | ">"
+                | "#"
+                | "~"
+                | "^"
+                | "*"
+                | "=>"
+                | "->"
+                | "("
+                | ")"
+                | "["
+                | "]"
+                | "{"
+                | "}"
+        )
+}
+
+fn is_number(word: &str) -> bool {
+    word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Counts the parameters, or returns `None` if a comma might not separate two of them.
+fn arity(parameters: &[&str]) -> Option<usize> {
+    if parameters.is_empty() {
+        return Some(0);
     }
-    if text.is_empty() {
-        0
-    } else {
-        commas + 1
-    }
+    let accepted = |word: &&str| {
+        is_name(word)
+            || matches!(
+                *word,
+                "some" | "lone" | "one" | "int" | "Int" | "," | ":" | "." | "+" | "-" | "&" | "->"
+            )
+    };
+    let parts = || parameters.split(|word| *word == ",");
+    let is_simple = parameters.iter().all(accepted) && parts().all(|part| !part.is_empty());
+    is_simple.then(|| parts().count())
 }

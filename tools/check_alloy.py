@@ -73,6 +73,14 @@ PROBES = (
           "abstract sig M extends A {} lone sig X, Y extends M {} abstract sig A {} lone sig L extends A {}\n"
           "x: run { some X and some Y } for 2 A",
           {"x": True}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("indirect number if the root comes first",
+          "abstract sig A {} abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {}\n"
+          "lone sig X, Y extends N {}\nx: run { some X and some Y } for 2 A",
+          {"x": False}, ("run", "x"), {"$scope": "Unsupported"}),
+    Probe("indirect number if the root comes last",
+          "abstract sig M extends A {} lone sig L extends M {} abstract sig N extends M {}\n"
+          "lone sig X, Y extends N {} abstract sig A {}\nx: run { some X and some Y } for 2 A",
+          {"x": True}, ("run", "x"), {"$scope": "Unsupported"}),
     Probe("enumeration",
           "abstract sig A {} one sig B, C, D, E extends A {}\nx: run { #A = 4 } for 2\ny: run { #A != 4 } for 7",
           {"x": True, "y": False}, ("run", "x"), {"$scope": "signature scope"}),
@@ -103,6 +111,17 @@ PROBES = (
           "groups: check { p[B][A'] iff (some B' and some A'') }\nflat: check { (p[B])[A'] iff (some B' and some A') }\n"
           "counted: check { (c[sum a, b: T | 1])[A'] iff some A'' }\nwhole: check { p[B][A] iff (some B' and some A') }",
           {"box": False, "dot": False, "groups": False, "flat": True, "counted": False, "whole": False}),
+    Probe("braced quantifier in a call",
+          "var sig A {} pred c[i: Int, x: set A] { x' = A } pred P { some A }\n"
+          "fact F { always ((c[sum a, b: A { 1 }])[A']) } fact Start { no A }\n"
+          "x: run { eventually P }\ny: run { eventually (P and after P) }",
+          {"x": True, "y": False}, ("run", "x"), {"F": "Unsupported", "x": "Unsupported"}),
+    Probe("bound variables and complete calls",
+          "sig T {} var sig A, B in T {} pred p[x: set T] { some x' } fun h[x: set T]: T -> T { x' -> T }\n"
+          "every: check { always all x: A' | x' = x and p[x] }\nmembers: check { { x: A' | x' = x } = A' }\n"
+          "skolem: run { always some x: A | x' != x }\njoin: check { A'.(h[B]) = A'.(B' -> T) }\n"
+          "receiver: check { B'.h[A] = A.(B'' -> T) }",
+          {"every": False, "members": False, "skolem": False, "join": False, "receiver": False}),
     Probe("recurrence excludes an example",
           "var sig A {} pred P { some A } pred Q { no A }\n"
           "fact Lock { always (A' = A) } fact J { always eventually (Q) }\nx: run { eventually P }\ny: run {}",
