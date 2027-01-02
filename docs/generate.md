@@ -118,9 +118,14 @@ by an `r` or `#` directly before the `"`. A `'` starts a character literal if a 
 it, or if another `'` follows after exactly one character. Otherwise it belongs to a lifetime.
 For an expression with a comma between generic arguments, import a type alias.
 
+An expression can use any name. The first statement of each test evaluates all mapped expressions
+and then binds the results, so no local variable is in scope for them. A name such as `model` or
+`trigger` refers to an import or does not compile. It cannot silently refer to a local variable.
+
 **Names (G5).** A name has only ASCII letters, digits and underscores and does not start with a
 digit. It is neither `_` nor a word that is a strict or reserved keyword in any edition through
-2024, such as `async`, `gen` or `try`. An invalid name is not also reported as a duplicate. The
+2024, such as `async`, `gen` or `try`. It is not `TOKIMORI_LIMITS`, the constant that holds the
+limits in the file. An invalid name is not also reported as a duplicate. The
 later declaration in inventory order is the duplicate.
 
 `Display` writes one line. Strings use the same quoting as the generated file. A `Mapping`
@@ -151,8 +156,11 @@ every property form, fairness kind, scope and trigger classification. A file has
    model establishes it. Assumptions and facts show their text, and their requirement IDs if the
    inventory has any.
 3. The imports as configured, followed by a blank line if there are any, and the limits.
-4. One commented test for each property. For a predicate used twice in a test, the comments show
-   the first use only.
+4. One commented test for each property. The comments show a predicate at its first use in the
+   test only. They show an action for each assumption that uses it. The first statement of the
+   test is one `let` with a tuple of all mapped expressions. It contains the model, then the
+   property, the trigger and response, or the target, and then the fairness assumptions. Keep it
+   before every other statement.
 5. A private module that reports outcomes. It is the same in every file.
 
 Sources, declarations, tests, and the assumptions within a test follow the inventory's order.
@@ -247,7 +255,8 @@ the file alone if it is `Edited` or `Handwritten`.
 The script builds a temporary crate and changes one place in a model, or a limit in a test, at a
 time. It requires exactly the intended tests to fail with the intended message. It replays each
 printed execution on transitions written out in the script and evaluates the violated requirement
-without Tokimori. It also compiles a file whose specification texts try to leave their place.
+without Tokimori. It also compiles a file whose specification texts try to leave their place, and
+requires a compile error for each local name used as a mapped expression.
 
 A passing generated test is a model-checking verdict for the Rust model in the stated scope. It
 does not show that the mapping is right or that the model matches the implementation.

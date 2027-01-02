@@ -5,7 +5,9 @@
 #![cfg(feature = "generate")]
 
 use tokimori::generate::{Diagnostic::*, *};
-use tokimori::mapping::{self, validate, Category, Inventory, Mapping, Meaning, Property, Subject};
+use tokimori::mapping::{
+    self, validate, Assumption, Category, Inventory, Mapping, Meaning, Property, Subject,
+};
 use tokimori::{Limits, TerminalSemantics};
 
 #[path = "support/generate.rs"]
@@ -246,10 +248,65 @@ fn expressions_cannot_leave_their_place() {
         mapping.predicates[3].atom = expression;
         let generated = text(&(inventory, mapping, config));
         assert!(
-            generated.contains(&format!("    let trigger = {expression};\n")),
+            generated.contains(&format!("        // Trigger\n        {expression},\n")),
             "{expression:?}"
         );
     }
+}
+
+/// Mapped expressions come before every local name, so a local cannot change their meaning.
+#[test]
+fn no_local_is_in_scope_for_a_mapped_expression() {
+    let (inventory, mut mapping, config) = outbox();
+    mapping.model = "MAPPED { model }";
+    for row in &mut mapping.predicates {
+        row.atom = "MAPPED(trigger, property)";
+    }
+    (mapping.actions[0].rust, mapping.actions[1].rust) = ("MAPPED(0)", "MAPPED(1)");
+    let generated = text(&(inventory, mapping, config));
+    let (_, tests) = generated.split_once("\n#[test]\n").unwrap();
+    let (tests, _) = tests.split_once("\nmod tokimori_generated {").unwrap();
+    let mut count = 0;
+    for test in tests.split("\n#[test]\n") {
+        let (_, body) = test.split_once("() {\n").unwrap();
+        let (body, _) = body.split_once("\n}\n").unwrap();
+        // The first statement binds them all at once. Nothing is bound before or within it.
+        let (first, rest) = body.split_once("\n    );\n").expect("one first statement");
+        let bound = first.strip_prefix("    let (model, ").expect(first);
+        let (_, values) = bound.split_once(") = (\n").expect(first);
+        assert!(!values.contains("let "), "{first}");
+        assert!(values.contains("&MAPPED { model },"), "{first}");
+        assert!(!rest.contains("MAPPED"), "{rest}");
+        count += 1;
+    }
+    assert_eq!(count, 7);
+}
+
+/// Each assumption has its own comment, with the action it constrains.
+#[test]
+fn an_action_is_shown_for_each_assumption_that_uses_it() {
+    let (mut inventory, mut mapping, config) = outbox();
+    let mut declaration = inventory.declarations[5].clone();
+    declaration.id = "O-RESEND";
+    declaration.location.line = 7;
+    declaration.meaning = Meaning::Assumption {
+        assumption: Assumption::Strong("send"),
+        applies_to: vec!["O-DELIVERY"],
+    };
+    let mut binding = mapping.assumptions[1];
+    binding.declaration.id = declaration.id;
+    binding.declaration.location = declaration.location;
+    binding.assumption = Assumption::Strong("send");
+    inventory.declarations.insert(6, declaration);
+    mapping.assumptions.push(binding);
+    mapping.tests[3].assumptions.push("O-RESEND");
+    let generated = text(&(inventory, mapping, config));
+    let action = "// Action \"send\": Action::Send, enabled by \"a Send successor at Queued\", \
+                  taken by \"the Send step to Sending\"\n";
+    assert!(generated.contains(&format!(
+        "// Assumption \"O-SEND\": weak \"send\"\n{action}\
+         // Assumption \"O-RESEND\": strong \"send\"\n{action}// Assumption \"O-ACK\""
+    )));
 }
 
 /// Rule G4.
@@ -291,6 +348,8 @@ fn test_names_are_unique_plain_identifiers() {
         "_",
         "配達",
         "a() {}\nfn b",
+        // The file defines this constant.
+        "TOKIMORI_LIMITS",
     ] {
         assert_eq!(
             rejected(|_, m, _| m.tests[1].test = test),
@@ -301,7 +360,7 @@ fn test_names_are_unique_plain_identifiers() {
             "{test:?}"
         );
     }
-    for test in ["_a", "union", "a1", "A_b"] {
+    for test in ["_a", "union", "a1", "A_b", "model", "tokimori_generated"] {
         let (inventory, mut mapping, config) = outbox();
         mapping.tests[1].test = test;
         let generated = text(&(inventory, mapping, config));

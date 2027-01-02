@@ -156,7 +156,8 @@ pub enum Diagnostic<'a> {
         /// The property's declaration.
         declaration: &'a str,
     },
-    /// The test name is not a plain ASCII Rust identifier, or it is a keyword in some edition.
+    /// The test name is not a plain ASCII Rust identifier, it is a keyword in some edition, or it is
+    /// the name of the constant `TOKIMORI_LIMITS` in the generated file.
     InvalidTestName {
         /// The property's declaration.
         declaration: &'a str,

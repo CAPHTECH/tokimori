@@ -359,6 +359,32 @@ def check_evidence(fault, test, message):
     return 1
 
 
+def check_capture(consumer, command, tests):
+    """Uses every local name of the generated tests in each position of a mapped expression."""
+    path = tests / "outbox_spec.rs"
+    original = path.read_text(encoding="utf-8")
+    code = original[:original.index("\nmod tokimori_generated {")]
+    names = set()
+    for group, single in re.findall(r"^    let (?:\(([^)]*)\)|(\w+)) =", code, re.MULTILINE):
+        names.update(group.split(", ") if group else [single])
+    require({"model", "trigger", "fairness", "evidence"} <= names, "capture", "locals not found")
+    locals_used = f"[{', '.join(sorted(names))}]"
+    text = "".join(
+        line if line.lstrip().startswith("//") else
+        line.replace("capacity: 1", f"capacity: {locals_used}")
+        .replace("Seen::In(Phase::Queued)", locals_used).replace("Action::Ack", locals_used)
+        for line in original.splitlines(keepends=True)
+    )
+    path.write_text(text, encoding="utf-8")
+    errors = run(consumer, *command, expected=101).stderr
+    path.write_text(original, encoding="utf-8")
+    places = text.count(locals_used)
+    require(places == 10, "capture", f"expected 10 places, found {places}")
+    for name in sorted(names):
+        found = errors.count(f"cannot find value `{name}` in this scope")
+        require(found == places, "capture", f"{name} is unresolved in {found} of {places} places")
+
+
 def check_models(directory):
     consumer = crate(directory, "consumer")
     (consumer / "src/lib.rs").write_text("")
@@ -377,6 +403,7 @@ def check_models(directory):
     require(not any(found.values()), "good models", f"unexpected failures: {found}")
     (tests / "main.rs").write_text(main, encoding="utf-8")
     (tests / "hostile_spec.rs").unlink()
+    check_capture(consumer, command, tests)
 
     replayed = 0
     for fault in FAULTS:
