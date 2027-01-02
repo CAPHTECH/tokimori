@@ -17,7 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED = ROOT / "tests/generated"
-INPUTS = ("worker", "outbox")
+INPUTS = ("worker", "outbox", "xiryu")
 
 VIOLATED = "property violated"
 NO_EXECUTIONS = "no eligible executions"
@@ -33,6 +33,7 @@ def trigger(found, expected):
 TESTS = {
     "worker_finishes": ("R-DONE", "orders.md:8", ["REQ-PROGRESS"]),
     "worker_is_never_lost": ("R-LOST", "orders.md:9", ["REQ-PROGRESS", "REQ-SAFETY"]),
+    "scheduler_finishes": ("R_DONE", "scheduler.dsl:16", ["REQ-PROGRESS"]),
     "outbox_stays_within_capacity": ("P-CAPACITY", "policy.txt:4", ["REQ-SAFETY", "REQ-MEMORY"]),
     "messages_are_never_duplicated": ("P-ONCE", "policy.txt:5", ["REQ-ONCE"]),
     "duplicates_are_retracted": ("P-RETRACT", "policy.txt:6", ["REQ-ONCE"]),
@@ -41,8 +42,11 @@ TESTS = {
     "halted_outbox_runs_again": ("O-RESTART", "outbox.txt:11", ["REQ-OPERATION"]),
     "outbox_can_halt": ("O-HALT", "outbox.txt:12", ["REQ-OPERATION"]),
 }
-MODULE = {name: "worker" if name.startswith("worker") else "outbox" for name in TESTS}
-OUTBOX_IDLING = [name for name in TESTS if MODULE[name] == "outbox" and name != "outbox_can_halt"]
+MODEL = {
+    name: "worker" if name.startswith(("worker", "scheduler")) else "outbox" for name in TESTS
+}
+SPEC = {**MODEL, "scheduler_finishes": "xiryu"}
+OUTBOX_IDLING = [name for name in TESTS if MODEL[name] == "outbox" and name != "outbox_can_halt"]
 
 # The transitions of each model, by worker state or by outbox phase.
 EDGES = {
@@ -77,7 +81,7 @@ IDLE = "let mut next = vec![(Action::Idle, *state)];"
 FAULTS = (
     Fault(
         "the resource cannot be taken", "worker.rs", ", (Action::Take, State::Done)]", "]",
-        {"worker_finishes": VIOLATED}, removed={("Ready", "Take", "Done")},
+        {"worker_finishes": VIOLATED, "scheduler_finishes": VIOLATED}, removed={("Ready", "Take", "Done")},
     ),
     Fault(
         "every run ends", "worker.rs",
@@ -87,11 +91,16 @@ FAULTS = (
         "vec![(Action::Wait, State::Busy), (Action::Take, State::Done)],\n"
         "            State::Busy => vec![],\n"
         "            State::Done => vec![],",
-        {"worker_finishes": NO_EXECUTIONS, "worker_is_never_lost": NO_EXECUTIONS},
+        dict.fromkeys(
+            ("worker_finishes", "worker_is_never_lost", "scheduler_finishes"), NO_EXECUTIONS
+        ),
     ),
     Fault(
         "there is no initial state", "worker.rs", "vec![State::Ready]", "vec![]",
-        dict.fromkeys(("worker_finishes", "worker_is_never_lost"), "search error: EmptyInitial"),
+        dict.fromkeys(
+            ("worker_finishes", "worker_is_never_lost", "scheduler_finishes"),
+            "search error: EmptyInitial",
+        ),
     ),
     Fault(
         "the limit is too small", "worker_spec.rs", "model_states: None", "model_states: Some(1)",
@@ -187,12 +196,12 @@ def run(directory, *command, expected=0, **environment):
 
 def check_regeneration(directory):
     run(ROOT, "cargo", "build", "--quiet", "--locked", "--example", "generate",
-        "--features", "generate")
+        "--features", "generate,xiryu")
 
     def example(*arguments, expected=0):
         return run(
             ROOT, "cargo", "run", "--quiet", "--locked", "--example", "generate",
-            "--features", "generate", "--", *map(str, arguments), expected=expected,
+            "--features", "generate,xiryu", "--", *map(str, arguments), expected=expected,
         )
 
     for name in INPUTS:
@@ -257,7 +266,7 @@ def crate(directory, name, features=()):
 
 
 def hostile_file(directory):
-    driver = crate(directory, "driver", ["generate"])
+    driver = crate(directory, "driver", ["generate", "xiryu"])
     inputs = json.dumps(str(ROOT / "tests/support/generate.rs"), ensure_ascii=False)
     (driver / "src/main.rs").write_text(
         f"#[path = {inputs}]\nmod inputs;\n\n"
@@ -295,7 +304,7 @@ def violates(test, states, start):
 
     phases = [phase(state) for state in states[:-1]]
     cycle = phases[start:]
-    if test == "worker_finishes":
+    if test in ("worker_finishes", "scheduler_finishes"):
         return "Done" not in phases
     if test == "outbox_stays_within_capacity":
         return any(int(re.search(r"held: (\d+)", state).group(1)) > 1 for state in states)
@@ -318,7 +327,7 @@ def check_evidence(fault, test, message):
     declaration, location, requirements = TESTS[test]
     outcome, *lines = message.splitlines()
     require(outcome == fault.failures[test], context, f"unexpected outcome\n{message}")
-    revision = {"orders.md": "r3", "policy.txt": "2026-11", "outbox.txt": "r12"}
+    revision = {"orders.md": "r3", "scheduler.dsl": "v1", "policy.txt": "2026-11", "outbox.txt": "r12"}
     require(
         lines[:2] == [
             f'  declaration: "{declaration}" at "{location}", '
@@ -341,7 +350,7 @@ def check_evidence(fault, test, message):
         states.append(found.group(2))
         actions.append(found.group(3))
     require(None not in actions[:-1] and actions[-1] is None, context, f"bad steps\n{message}")
-    module = MODULE[test]
+    module = MODEL[test]
     names = [re.sub(r"State \{ phase: (\w+),.*", r"\1", state) for state in states]
     require(names[0] == INITIAL[module], context, "starts in another state")
     edges = (EDGES[module] - fault.removed) | fault.added
@@ -391,7 +400,7 @@ def check_models(directory):
     tests = consumer / "tests/generated"
     shutil.copytree(GENERATED, tests)
     command = ("cargo", "test", "--offline", "--color", "never", "--test", "generated")
-    names = {f"{MODULE[name]}_spec::{name}" for name in TESTS}
+    names = {f"{SPEC[name]}_spec::{name}" for name in TESTS}
 
     # The satisfying models, and the same checks with text that tries to leave its place.
     main = (tests / "main.rs").read_text(encoding="utf-8")

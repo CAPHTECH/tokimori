@@ -23,6 +23,15 @@ fn text((inventory, mapping, config): &Input) -> String {
     generate(inventory, mapping, config).expect("valid inputs")
 }
 
+/// The same generator reads an inventory that an adapter extracted.
+#[cfg(feature = "xiryu")]
+#[test]
+fn a_xiryu_inventory_reproduces_its_checked_in_file() {
+    let input = support::xiryu();
+    assert_shared_controls(&input.0, &input.1);
+    assert_eq!(text(&input), include_str!("generated/xiryu_spec.rs"));
+}
+
 /// Edits the outbox inputs and returns the diagnostics.
 fn rejected(
     edit: impl FnOnce(&mut Inventory<'static>, &mut Mapping<'static>, &mut Config<'static>),

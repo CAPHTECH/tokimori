@@ -24,6 +24,92 @@ pub fn worker() -> Input {
     (inventory, mapping, config)
 }
 
+/// The scheduler in xiryu's language. The worker model implements it.
+#[cfg(feature = "xiryu")]
+const SCHEDULER: &str = "\
+mode ltl_complete
+steps 20
+states ready, busy, done, lost
+initial ready
+
+transition wait: ready -> busy
+transition back: busy -> ready
+transition take: ready -> done
+transition hold: done -> done
+
+# The environment does not starve the worker.
+#: id: A_TAKE
+strong_fair take
+
+#: id: R_DONE
+inevitable state == done
+";
+
+/// The inventory comes from the xiryu adapter. The mapping is written by hand.
+#[cfg(feature = "xiryu")]
+pub fn xiryu() -> Input {
+    use tokimori::xiryu::{extract_inventory, Source as Xiryu};
+
+    let (file, version) = ("scheduler.dsl", "v1");
+    let inventory = extract_inventory(&Xiryu {
+        file,
+        version,
+        text: SCHEDULER,
+    })
+    .expect("the scheduler is in the supported profile");
+    let reviewed = |id, line, text| Reviewed {
+        id,
+        location: Location { file, line },
+        text,
+    };
+    let fact = |id, line, text, correspondence| FactBinding {
+        declaration: reviewed(id, line, text),
+        correspondence,
+    };
+    let mapping = Mapping {
+        model: "Scheduler",
+        sources: vec![Source {
+            file,
+            revision: version,
+        }],
+        predicates: vec![PredicateMapping {
+            predicate: "done",
+            atom: "State::Done",
+            observation: "the worker's current state",
+        }],
+        actions: vec![ActionMapping {
+            action: "take",
+            rust: "Action::Take",
+            enabled: "a Take successor at Ready",
+            taken: "the Take step to Done",
+        }],
+        tests: vec![TestBinding {
+            declaration: reviewed("R_DONE", 16, "inevitable state == done"),
+            requirement_ids: vec!["REQ-PROGRESS"],
+            test: "scheduler_finishes",
+            property: Property::Eventually("done"),
+            formula: "F Done",
+            scope: Scope {
+                terminal: TerminalSemantics::InfinitePathsOnly,
+                idling: Idling::AsModeled,
+            },
+            assumptions: vec!["A_TAKE"],
+        }],
+        assumptions: vec![AssumptionBinding {
+            declaration: reviewed("A_TAKE", 13, "strong_fair take"),
+            assumption: Assumption::Strong("take"),
+        }],
+        facts: vec![
+            fact("initial", 4, "initial ready", "initial returns Ready"),
+            fact("wait", 6, "transition wait: ready -> busy", "Wait at Ready"),
+            fact("back", 7, "transition back: busy -> ready", "Retry at Busy"),
+            fact("take", 8, "transition take: ready -> done", "Take at Ready"),
+            fact("hold", 9, "transition hold: done -> done", "Hold at Done"),
+        ],
+    };
+    (inventory, mapping, worker().2)
+}
+
 const POLICY: &str = "policy.txt";
 const OUTBOX: &str = "outbox.txt";
 

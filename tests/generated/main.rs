@@ -7,3 +7,4 @@ mod outbox;
 mod outbox_spec;
 mod worker;
 mod worker_spec;
+mod xiryu_spec;

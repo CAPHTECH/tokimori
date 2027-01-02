@@ -18,13 +18,15 @@ use tokimori::generate::{generate, status, Status};
 #[path = "../tests/support/generate.rs"]
 mod inputs;
 
-const USAGE: &str = "usage: generate <worker|outbox> [--check <file> | --write <file>]";
+const USAGE: &str = "usage: generate <worker|outbox|xiryu> [--check <file> | --write <file>]";
 
 fn run(arguments: &[&str]) -> Result<(), String> {
     let (name, action) = arguments.split_first().ok_or(USAGE)?;
     let (inventory, mapping, config) = match *name {
         "worker" => inputs::worker(),
         "outbox" => inputs::outbox(),
+        #[cfg(feature = "xiryu")]
+        "xiryu" => inputs::xiryu(),
         _ => return Err(USAGE.into()),
     };
     let generated = generate(&inventory, &mapping, &config).map_err(|diagnostics| {
