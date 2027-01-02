@@ -18,5 +18,6 @@ Use the Tokimori 0.6.0 public API to test reachability and linear temporal logic
 
 - [Modeling](references/modeling.md) for state, inputs, terminal behavior, limits, and a runnable test.
 - [Property patterns](references/property-patterns.md) for mapping a requirement to Rust and checking for mistranslations.
+- [Specification mappings](references/specification-mappings.md) for checking that every formal declaration and assumption has a current, reviewed binding.
 - [xiryu integration](references/xiryu-integration.md) for tracing formal declarations and comparing model and trace results.
 - [Counterexamples](references/counterexamples.md) for replay, shorter witnesses, diagnosis, and sensitivity checks.

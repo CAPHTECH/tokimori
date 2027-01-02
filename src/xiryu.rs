@@ -1,6 +1,8 @@
 //! Export traces and validate reviewed test bindings for xiryu's `state_machine` domain.
 //!
-//! Enable the `xiryu` feature to use this module. Both operations use caller-provided data.
+//! Enable the `xiryu` feature to use this module. Every operation uses caller-provided data.
+//! [`validate_bindings`] accepts the delivery profile only. Call [`extract_inventory`] to opt in
+//! to fairness declarations.
 //!
 //! This example binds a declaration to a reviewed Rust check and exports an observation
 //! loop from a terminal state. The source explicitly declares the matching self-loop.
@@ -52,9 +54,10 @@
 //! assert!(json.contains("done_loop"));
 //! ```
 
-use crate::{Lasso, Model, ReplayError, Step};
+use crate::{mapping, Lasso, Model, ReplayError, Step};
 
 mod adapter;
+mod inventory;
 
 /// The item in the lasso whose xiryu name could not be determined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,4 +178,87 @@ pub fn validate_bindings(
     bindings: &[Binding<'_>],
 ) -> Result<(), BindingError> {
     adapter::validate_bindings(source, bindings)
+}
+
+/// An inventory could not be extracted from a xiryu source.
+///
+/// Source line numbers are one-based. They name the line that holds the directive, or the
+/// annotation itself if it is malformed or misplaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExtractError {
+    /// A source provenance field is empty or whitespace-only.
+    EmptySourceField { field: &'static str },
+    /// One of the profile's required header directives is absent.
+    MissingDirective { directive: &'static str },
+    /// The line is outside the profile, repeats a header directive, or is a misplaced annotation.
+    UnsupportedLine { line: usize },
+    /// The source has no property declaration.
+    NoProperties,
+    /// A property or a fairness declaration lacks an immediately preceding ID annotation.
+    MissingDeclarationId { line: usize },
+    /// An earlier declaration already uses this declaration's ID.
+    DuplicateDeclarationId { line: usize, first_line: usize },
+    /// The line uses a state that `states` does not list.
+    UndeclaredState { line: usize },
+    /// The line uses a transition that the source does not declare.
+    UndeclaredTransition { line: usize },
+}
+
+/// Reads a fairness-aware inventory from one `state_machine` source in `mode ltl_complete`.
+///
+/// The profile extends the one of [`validate_bindings`] with `fair state == X`, `weak_fair T` and
+/// `strong_fair T`. Every property and fairness declaration needs an adjacent, unique `#: id:`
+/// annotation. The inventory lists the declarations below in source order.
+///
+/// | Source | ID | Meaning |
+/// |---|---|---|
+/// | `initial X` | `initial` | Fact `initial` |
+/// | `transition T: X -> Y` | `T` | Fact `transition` |
+/// | `inevitable state == X` | Annotation | `Eventually(X)` |
+/// | `leads_to state == X -> state == Y` | Annotation | `Response` from `X` to `Y` |
+/// | `fair state == X` | Annotation | `Justice(X)` |
+/// | `weak_fair T` | Annotation | `Weak(T)` |
+/// | `strong_fair T` | Annotation | `Strong(T)` |
+///
+/// The predicate `X` stands for `state == X`. Each fairness declaration applies to every property
+/// in the source, wherever it is written. Properties cover infinite paths only, as modeled,
+/// because xiryu excludes runs that end in deadlock. The source records no logical requirement
+/// IDs, so [`Declaration::requirement_ids`](mapping::Declaration::requirement_ids) is empty.
+///
+/// An annotated property or fairness declaration in another form becomes
+/// [`Meaning::Unsupported`](mapping::Meaning::Unsupported), which always fails
+/// [`mapping::validate`]. Any other unknown line is an error, because it can change the model.
+/// See the [profile](https://github.com/CAPHTECH/tokimori/blob/main/docs/xiryu.md#extract-a-fairness-aware-inventory).
+///
+/// Extraction reads the text and runs no tool. Use xiryu to check the source itself.
+///
+/// ```
+/// use tokimori::mapping::{Assumption, Meaning};
+/// use tokimori::xiryu::{extract_inventory, Source};
+///
+/// let inventory = extract_inventory(&Source {
+///     file: "worker.dsl",
+///     version: "v1",
+///     text: "mode ltl_complete\nsteps 4\nstates Ready, Done\ninitial Ready\n\
+///            transition wait: Ready -> Ready\n\
+///            transition take: Ready -> Done\n\
+///            transition hold: Done -> Done\n\
+///            #: id: A_TAKE\nweak_fair take\n\
+///            #: id: R_DONE\ninevitable state == Done\n",
+/// })
+/// .unwrap();
+///
+/// let ids: Vec<_> = inventory.declarations.iter().map(|d| d.id).collect();
+/// assert_eq!(ids, ["initial", "wait", "take", "hold", "A_TAKE", "R_DONE"]);
+/// assert_eq!(
+///     inventory.declarations[4].meaning,
+///     Meaning::Assumption { assumption: Assumption::Weak("take"), applies_to: vec!["R_DONE"] },
+/// );
+/// ```
+///
+/// # Errors
+///
+/// Returns one error. If the source has several, which one is returned is unspecified.
+pub fn extract_inventory<'a>(source: &Source<'a>) -> Result<mapping::Inventory<'a>, ExtractError> {
+    inventory::extract(source)
 }

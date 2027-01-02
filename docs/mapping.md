@@ -90,8 +90,9 @@ and `Duplicate` otherwise.
 
 - M7 compares properties as recorded. For a `Formula` that includes the text and the order of the
   predicates, so a predicate left out of the binding is a mismatch.
-- Lists are compared entry by entry. A blank entry matches any entry, and the other entries and the
-  length still have to agree.
+- M7 compares predicate lists entry by entry, and M8 compares requirement IDs in any order. In both,
+  a blank entry matches any entry, and the other entries and the number of entries still have to
+  agree. For M9, a blank assumption ID supplies nothing.
 - For M8, a test without any requirement ID yields only `Missing`.
 - A blank value or a zero line yields `Invalid` and takes part in no lookup or comparison. A
   binding with an invalid reviewed field is not also reported as stale. A blank declaration ID or
@@ -146,6 +147,30 @@ a name is written with its Rust escape from `char::escape_default`, so the text 
 Subjects are written as ``field `name` ``, `` `list[index].field` `` for a `Row`, ``source `file` ``, `declaration`, `binding kind`, `property`,
 `terminal policy`, `idling policy`, ``assumption `id` ``, ``target property `id` ``,
 ``predicate `name` `` and ``action `name` ``.
+
+## Adding an adapter
+
+An adapter turns one specification language into an `Inventory`. It can live in another crate,
+because it needs only the public types. The [standalone fixture](../tests/support/mapping.rs) and
+the [example](../examples/mapping.rs) build an inventory without any adapter.
+
+1. **Document a closed subset.** List the forms the adapter reads and what each one means. State the
+   language version and how you established the meaning.
+2. **Keep every declaration.** Return a located error for text that can change the model. Record a
+   selected declaration without an exact meaning as `Unsupported`. Never drop it or replace it with a
+   weaker one, such as weak fairness for strong fairness.
+3. **Keep provenance.** Copy IDs, lines and text from the source. Record requirement IDs only if the
+   source has them. Record facts that decide enablement, bounds or constants, so that a change makes
+   the review stale.
+4. **State the scope.** Decide from the language's semantics what happens at terminal states and
+   whether any state can repeat. List in `applies_to` every property that an assumption covers.
+5. **Run the shared controls.** Call `assert_shared_controls` from the fixture with an inventory you
+   extracted and a handwritten mapping. Add controls for the forms your subset refuses.
+6. **Compare with the original tool.** Use aligned satisfied, violated and empty cases. Record the
+   version, mode and bounds. Keep the tool optional for users.
+
+The [xiryu adapter](xiryu.md#extract-a-fairness-aware-inventory) follows these steps. Its
+[tests](../tests/xiryu_inventory.rs) compare its inventory with the standalone fixture.
 
 ## What still needs review
 
