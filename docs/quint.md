@@ -18,9 +18,11 @@ The adapter does not evaluate expressions and does not check types. Run `quint t
 same file first. The results below apply only to source text that Quint accepts. Where type
 checking is not enough, the adapter asks for a [Boolean annotation](#boolean-types).
 
-The running time and the inventory grow linearly with the source text, except for `applies_to`. It
-lists each pair of an assumption and a property, so its size can reach the number of assumptions
-times the number of properties.
+The inventory grows linearly with the source text, except for `applies_to`. It lists each pair of an
+assumption and a property, so its size can reach the number of assumptions times the number of
+properties. The running time is usually close to linear. To find those pairs through shared
+definitions, it can grow with the source text times the smaller of the two numbers. There is no
+limit, so consider this before you read a large generated source.
 
 ## Supported source
 

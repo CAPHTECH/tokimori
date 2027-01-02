@@ -119,8 +119,9 @@ pub enum QuintError {
 /// [`Meaning::Unsupported`](crate::mapping::Meaning::Unsupported). Only definitions listed in
 /// [`Selection::excluded`] are left out.
 ///
-/// The running time is linear in the source text and the returned inventory. An inventory lists
-/// each pair of an assumption and a property it applies to.
+/// An inventory lists each pair of an assumption and a property it applies to. To find the pairs,
+/// the running time can grow with the source text times the number of assumptions or properties,
+/// whichever is smaller.
 ///
 /// # Errors
 ///
