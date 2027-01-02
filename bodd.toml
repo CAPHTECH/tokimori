@@ -7,20 +7,25 @@ spec_paths = [
   "bodd.toml",
   "src/lib.rs",
   "src/mapping.rs",
+  "src/quint.rs",
   "src/xiryu.rs",
   "tests/",
   "tools/test_harness.py",
   "docs/checker.md",
   "docs/delivery.md",
   "docs/mapping.md",
+  "docs/quint.md",
   "docs/spec-to-test.md",
   "docs/xiryu.md",
+  "examples/quint.rs",
+  "examples/quint/",
 ]
 
 [volatile]
 impl_paths = [
   "src/engine/",
   "src/mapping/",
+  "src/quint/",
   "src/xiryu/",
 ]
 

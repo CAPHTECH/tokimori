@@ -5,6 +5,8 @@ use std::hash::Hash;
 mod engine;
 pub mod mapping;
 
+#[cfg(feature = "quint")]
+pub mod quint;
 #[cfg(feature = "xiryu")]
 pub mod xiryu;
 
