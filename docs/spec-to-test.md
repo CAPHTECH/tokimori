@@ -29,7 +29,7 @@ find_state(&Delivery, Phase::Pending)  Supplementary check for antecedent reacha
 
 ### 1. Inventory the specification declarations
 
-Gather the formal specification version and source digest, logical requirement IDs, unique declaration IDs from `#: id:`, original declaration text and line numbers, the Rust module under test, and the existing tests and adapters. A requirement can have multiple declarations, so use the declaration ID to identify each mapping. List the declarations in scope and mark each one as translatable, mapping unresolved, or semantics unsupported. Limit the guarantees to what the formal declarations establish.
+Gather the formal specification version and source digest, logical requirement IDs, unique declaration IDs (from `#: id:` for properties and fairness, `initial` or the transition name for the other xiryu declarations), original declaration text and line numbers, the Rust module under test, and the existing tests and adapters. A requirement can have multiple declarations, so use the declaration ID to identify each mapping. List the declarations in scope and mark each one as translatable, mapping unresolved, or semantics unsupported. Limit the guarantees to what the formal declarations establish.
 
 For example, in `leads_to state == Pending -> state == Done`, establish whether `Pending` represents one job or a nonempty queue. For multiple jobs, `G(some job accepted → F some job completed)` allows the completion of one job to discharge the obligation for another. For each ID in a finite set, check whether the matching submission and completion can be observed, including when IDs are reused. Leave the declaration pending if no matching observation can be established.
 
@@ -56,7 +56,7 @@ Apply these translation rules once the semantics have been confirmed to match. E
 |---|---|---|
 | `P` holds initially | `check(m, &atom(P))` | Requires `P` in every initial state. |
 | `P` holds in every reachable state | `check(m, &atom(P).globally())` | Includes the initial states. |
-| Some path eventually reaches `P` | `find_state(m, P)` returns `Some` | This is existential reachability. `F P` checked on every path is universal. |
+| Some path eventually reaches `P` | `find_state(m, P)` returns `Ok(Some(path))` | This is existential reachability. `F P` checked on every path is universal. |
 | Every execution eventually reaches `P` | `check(m, &atom(P).eventually())` | A single execution that enters a cycle and never satisfies `P` violates the property. |
 | Whenever `P` holds, `Q` holds now or at some later point | `G(P → F Q)` | `atom(P).implies(atom(Q).eventually()).globally()` |
 | After `P`, `Q` holds at some point from the next step onward | `G(P → X F Q)` | A simultaneous response alone is insufficient. |

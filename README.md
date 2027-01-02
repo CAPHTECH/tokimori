@@ -92,7 +92,7 @@ let options = CheckOptions {
 };
 ```
 
-Pass `options` to `check_with_options(&model, &formula, options)` or, with explicit fairness, `check_fair_with_options(&model, &formula, &assumptions, options)`. Both return `FairVerdict`. `NoFairExecutions` means the selected policy and assumptions admit no infinite execution. This can happen without fairness assumptions if every run ends. `find_state` and `find_terminal` still explore the real model transitions, including branches that end.
+Pass `options` to `check_with_options(&model, &formula, options)` or, with explicit fairness, `check_fair_with_options(&model, &formula, &assumptions, options)`. Both return a `Result` with a `FairVerdict`. `NoFairExecutions` means the selected policy and assumptions admit no infinite execution. This can happen without fairness assumptions if every run ends. `find_state` and `find_terminal` still explore the real model transitions, including branches that end.
 
 ## Check a property under fairness assumptions
 
@@ -181,7 +181,7 @@ The delivery and mutual exclusion examples list the states and actions of a coun
 
 ## Connect a formal specification to Rust tests
 
-`tokimori::mapping` is part of the default features. List the declarations of a specification as an `Inventory` and record the reviewed Rust model, observations, assumptions and test for each one as a `Mapping`. `mapping::validate` then reports missing, stale, ambiguous and unsupported declarations. A complete mapping does not show that a property holds. Run the checks separately. [Mapping contract](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/mapping.md)
+`tokimori::mapping` is part of the default features. List the declarations of a specification as an `Inventory` and record the reviewed Rust model, observations, assumptions and test for each one as a `Mapping`. `mapping::validate` then reports listed declarations that have a missing, stale or ambiguous binding or an unsupported meaning. It cannot see a declaration that the inventory omits or a review that did not happen. A complete mapping does not show that a property holds. Run the checks separately. [Mapping contract](https://github.com/CAPHTECH/tokimori/blob/v0.7.0/docs/mapping.md)
 
 Optional Cargo features read an inventory from a specification or write the tests. They add no dependencies, and none of them runs the external tool.
 
