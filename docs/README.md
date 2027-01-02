@@ -23,6 +23,7 @@ This is the expected result for the faulty version in the [delivery design examp
 | Inspect a response result, replay a witness, find an unexpected stop, or inspect search counts | [Runnable diagnostics example](../examples/diagnostics.rs) |
 | Extract declarations and fairness assumptions from a xiryu specification | [Fairness-aware inventory](xiryu.md#extract-a-fairness-aware-inventory) · [Runnable example](../examples/xiryu_fairness.rs) |
 | Generate Rust tests from a reviewed mapping | [Generated tests](generate.md) · [Runnable command](../examples/generate.rs) |
+| Read a TLA+ module and its TLC configuration, and check a model with stuttering | [TLA+ adapter](tla.md) · [Runnable example](../examples/tla.rs) |
 | Add an adapter for another specification language | [Adapter guide](mapping.md#adding-an-adapter) |
 | Export a Rust counterexample for xiryu or interpret the per-declaration report | [xiryu integration](xiryu.md) · [Specification-to-test rules](spec-to-test.md) |
 | Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |

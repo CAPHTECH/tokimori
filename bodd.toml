@@ -8,7 +8,10 @@ spec_paths = [
   "src/lib.rs",
   "src/generate.rs",
   "src/mapping.rs",
+  "src/tla.rs",
   "src/xiryu.rs",
+  "examples/tla.rs",
+  "examples/tla/",
   "tests/",
   "tools/check_generate.py",
   "tools/test_harness.py",
@@ -17,6 +20,7 @@ spec_paths = [
   "docs/generate.md",
   "docs/mapping.md",
   "docs/spec-to-test.md",
+  "docs/tla.md",
   "docs/xiryu.md",
 ]
 
@@ -25,6 +29,7 @@ impl_paths = [
   "src/engine/",
   "src/generate/",
   "src/mapping/",
+  "src/tla/",
   "src/xiryu/",
 ]
 

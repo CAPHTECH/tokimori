@@ -16,11 +16,16 @@ all-features = true
 
 [features]
 generate = []
+tla = []
 xiryu = []
 
 [[example]]
 name = "generate"
 required-features = ["generate"]
+
+[[example]]
+name = "tla"
+required-features = ["tla"]
 
 [[example]]
 name = "xiryu_fairness"
