@@ -1,5 +1,7 @@
+mod callable;
 mod inventory;
 mod parse;
+mod scope;
 mod token;
 mod trace;
 

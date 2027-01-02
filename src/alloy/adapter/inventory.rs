@@ -7,8 +7,10 @@ use crate::mapping::{
 };
 use crate::TerminalSemantics;
 
+use super::callable::{direct_temporal, Callables, Temporal};
 use super::parse::{parse, Command, Element, Item, ItemKind, Target};
-use super::token::{source, tokenize, Token};
+use super::scope::check_effective;
+use super::token::{source, texts, tokenize, Token};
 
 pub(in crate::alloy) fn extract<'a>(
     module: &Module<'a>,
@@ -91,8 +93,8 @@ fn check_references<'a>(
         if let Target::Name(name) = command.target {
             refer(name, target_kind(command.kind))?;
         }
-        for signature in command.scope.iter().flat_map(|scope| &scope.signatures) {
-            refer(*signature, ItemKind::Signature)?;
+        for entry in command.scope.iter().flat_map(|scope| &scope.signatures) {
+            refer(entry.name, ItemKind::Signature)?;
         }
     }
     Ok(())
@@ -124,35 +126,6 @@ fn select<'e, 'a>(
     }
 }
 
-/// How much of a trace a text can observe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Temporal {
-    /// One state.
-    State,
-    /// Later states at a fixed distance, through `after` and the prime.
-    Step,
-    /// Any other part of the trace.
-    Trace,
-}
-
-fn operator(token: &str) -> Temporal {
-    match token {
-        "after" | "'" => Temporal::Step,
-        "always" | "eventually" | "until" | "releases" | "historically" | "once" | "before"
-        | "since" | "triggered" | ";" => Temporal::Trace,
-        _ => Temporal::State,
-    }
-}
-
-/// A predicate or function and everything it can depend on.
-struct Callable<'p> {
-    item: &'p Item,
-    /// The callables that its text mentions.
-    mentions: Vec<usize>,
-    /// Includes the operators of the callables it depends on.
-    temporal: Temporal,
-}
-
 /// What the selected command examines.
 struct Goal<'p, 'a> {
     id: &'a str,
@@ -166,8 +139,7 @@ struct Program<'p, 'a> {
     module: &'p Module<'a>,
     tokens: &'p [Token<'a>],
     items: Vec<&'p Item>,
-    callables: Vec<Callable<'p>>,
-    callable_names: HashMap<&'a str, usize>,
+    callables: Callables<'a>,
 }
 
 impl<'p, 'a> Program<'p, 'a> {
@@ -178,88 +150,17 @@ impl<'p, 'a> Program<'p, 'a> {
                 Element::Item(item) => Some(item),
                 Element::Command(_) => None,
             })
-            .collect();
-        let mut program = Program {
+            .collect::<Vec<_>>();
+        Program {
             module,
             tokens,
+            callables: Callables::new(tokens, &items),
             items,
-            callables: Vec::new(),
-            callable_names: HashMap::new(),
-        };
-        program.read_callables();
-        program.propagate_temporal();
-        program
-    }
-
-    fn read_callables(&mut self) {
-        let callable =
-            |item: &&&Item| matches!(item.kind, ItemKind::Predicate | ItemKind::Function);
-        let items: Vec<_> = self.items.iter().filter(callable).copied().collect();
-        for (index, item) in items.iter().enumerate() {
-            for name in &item.names {
-                self.callable_names.insert(self.tokens[*name].text, index);
-            }
-        }
-        for item in items {
-            let text = self.texts(&item.span);
-            self.callables.push(Callable {
-                item,
-                mentions: self.mentions(&text).collect(),
-                temporal: direct_temporal(&text),
-            });
-        }
-    }
-
-    /// Raises each callable to the strongest operator that it depends on.
-    fn propagate_temporal(&mut self) {
-        let mut callers = vec![Vec::new(); self.callables.len()];
-        for (caller, callable) in self.callables.iter().enumerate() {
-            for callee in &callable.mentions {
-                callers[*callee].push(caller);
-            }
-        }
-        for level in [Temporal::Trace, Temporal::Step] {
-            let mut pending = (0..self.callables.len())
-                .filter(|index| self.callables[*index].temporal == level)
-                .collect::<Vec<_>>();
-            while let Some(callee) = pending.pop() {
-                for caller in &callers[callee] {
-                    if self.callables[*caller].temporal < level {
-                        self.callables[*caller].temporal = level;
-                        pending.push(*caller);
-                    }
-                }
-            }
         }
     }
 
     fn texts(&self, range: &Range<usize>) -> Vec<&'a str> {
-        let tokens = &self.tokens[range.clone()];
-        tokens.iter().map(|token| token.text).collect()
-    }
-
-    fn mentions<'s>(&'s self, text: &'s [&'a str]) -> impl Iterator<Item = usize> + 's {
-        text.iter()
-            .filter_map(|word| self.callable_names.get(word).copied())
-    }
-
-    fn temporal(&self, text: &[&'a str]) -> Temporal {
-        self.mentions(text)
-            .map(|index| self.callables[index].temporal)
-            .fold(direct_temporal(text), Temporal::max)
-    }
-
-    /// Reads `Name` or `Name[]` as a predicate without parameters that observes at most `limit`.
-    fn predicate(&self, text: &[&'a str], limit: Temporal) -> Option<&'a str> {
-        let ([name] | [name, "[", "]"]) = text else {
-            return None;
-        };
-        let callable = &self.callables[*self.callable_names.get(name)?];
-        let accepted = operator(name) == Temporal::State
-            && callable.item.kind == ItemKind::Predicate
-            && !callable.item.has_parameters
-            && callable.temporal <= limit;
-        accepted.then_some(*name)
+        texts(self.tokens, range)
     }
 
     fn inventory(&self, command: &'p Command, idling: Idling) -> Inventory<'a> {
@@ -286,7 +187,7 @@ impl<'p, 'a> Program<'p, 'a> {
         if goal.item.is_none() {
             declarations.push(self.declaration(goal.id, &goal.span, goal_meaning));
         }
-        declarations.extend(self.command(command));
+        declarations.extend(self.command(command, &goal));
         Inventory {
             sources: vec![Source {
                 file: self.module.file,
@@ -339,20 +240,15 @@ impl<'p, 'a> Program<'p, 'a> {
     }
 
     /// Returns the predicates and functions that can affect the command.
-    fn needed(&self, goal: &Goal<'_, 'a>) -> HashSet<usize> {
-        let mut pending = self.mentions(&self.texts(&goal.span)).collect::<Vec<_>>();
+    fn needed(&self, goal: &Goal<'_, 'a>) -> HashSet<&'a str> {
+        let mut mentioned = Vec::new();
+        mentioned.extend(self.callables.mentions(&self.texts(&goal.span)));
         for item in &self.items {
             if matches!(item.kind, ItemKind::Signature | ItemKind::Fact) {
-                pending.extend(self.mentions(&self.texts(&item.span)));
+                mentioned.extend(self.callables.mentions(&self.texts(&item.span)));
             }
         }
-        let mut needed = HashSet::new();
-        while let Some(index) = pending.pop() {
-            if needed.insert(index) {
-                pending.extend(&self.callables[index].mentions);
-            }
-        }
-        needed
+        self.callables.closure(mentioned)
     }
 
     /// Returns the meaning of an item that is not the command's target, or `None` if the item
@@ -361,9 +257,8 @@ impl<'p, 'a> Program<'p, 'a> {
         &self,
         item: &Item,
         goal: &'a str,
-        needed: &HashSet<usize>,
+        needed: &HashSet<&'a str>,
     ) -> Option<Meaning<'a>> {
-        let name = self.tokens[*item.names.first()?].text;
         let role = match item.kind {
             ItemKind::Signature => return Some(self.signature(item)),
             ItemKind::Fact => return Some(self.fact(item, goal)),
@@ -371,14 +266,14 @@ impl<'p, 'a> Program<'p, 'a> {
             ItemKind::Function => "function",
             ItemKind::Assertion => return None,
         };
-        let listed = needed.contains(self.callable_names.get(name)?);
-        listed.then_some(Meaning::Fact { role })
+        let name = self.tokens[*item.names.first()?].text;
+        needed.contains(name).then_some(Meaning::Fact { role })
     }
 
     fn signature(&self, item: &Item) -> Meaning<'a> {
-        if self.temporal(&self.texts(&item.span)) == Temporal::Trace {
+        if self.callables.temporal(&self.texts(&item.span)) == Temporal::Trace {
             return Meaning::Unsupported {
-                reason: "the signature constrains more than single steps",
+                reason: "the signature can constrain more than single steps",
             };
         }
         Meaning::Fact { role: "signature" }
@@ -392,7 +287,7 @@ impl<'p, 'a> Program<'p, 'a> {
                 applies_to: vec![goal],
             };
         }
-        if self.temporal(&body) == Temporal::State {
+        if self.callables.temporal(&body) == Temporal::State {
             return Meaning::Fact {
                 role: "initial constraint",
             };
@@ -409,15 +304,17 @@ impl<'p, 'a> Program<'p, 'a> {
 
     fn justice(&self, body: &[&'a str]) -> Option<&'a str> {
         match body {
-            ["always", "eventually", operand @ ..] => self.predicate(operand, Temporal::State),
+            ["always", "eventually", operand @ ..] => {
+                self.callables.predicate(operand, Temporal::State)
+            }
             _ => None,
         }
     }
 
     /// Accepts one predicate or one bracketed operand that observes at most a step.
     fn is_step(&self, operand: &[&'a str]) -> bool {
-        self.predicate(operand, Temporal::Step).is_some()
-            || (is_one_group(operand) && self.temporal(operand) <= Temporal::Step)
+        self.callables.predicate(operand, Temporal::Step).is_some()
+            || (is_one_group(operand) && self.callables.temporal(operand) <= Temporal::Step)
     }
 
     fn goal_meaning(&self, goal: &Goal<'_, 'a>, kind: CommandKind, idling: Idling) -> Meaning<'a> {
@@ -441,7 +338,7 @@ impl<'p, 'a> Program<'p, 'a> {
     }
 
     fn assertion(&self, body: &[&'a str]) -> Option<Property<'a>> {
-        let state = |text| self.predicate(text, Temporal::State);
+        let state = |text| self.callables.predicate(text, Temporal::State);
         match body {
             ["always", "eventually", operand @ ..] => state(operand).map(Property::InfinitelyOften),
             ["always", "(", implication @ .., ")"] => {
@@ -472,72 +369,108 @@ impl<'p, 'a> Program<'p, 'a> {
         idling: Idling,
     ) -> Result<Property<'a>, &'static str> {
         let predicate = match body {
-            ["eventually", operand @ ..] => self.predicate(operand, Temporal::State),
+            ["eventually", operand @ ..] => self.callables.predicate(operand, Temporal::State),
             _ => None,
         }
         .ok_or("the run target does not ask for one reachable predicate of one state")?;
-        if goal.item.is_some_and(|item| item.has_parameters) {
+        if goal.item.is_some_and(|item| !item.parameters.is_empty()) {
             return Err("the run target has parameters, which need a witness");
         }
         if idling != Idling::AtEveryState {
             return Err("a finite path might not extend to the infinite trace that run asks for");
         }
-        let fair = self.items.iter().any(|item| {
-            item.kind == ItemKind::Fact && self.justice(&self.texts(&item.body)).is_some()
+        let only_facts = self.items.iter().all(|item| match item.kind {
+            ItemKind::Signature => matches!(self.signature(item), Meaning::Fact { .. }),
+            ItemKind::Fact => matches!(self.fact(item, goal.id), Meaning::Fact { .. }),
+            _ => true,
         });
-        if fair {
-            return Err("run asks for a fair trace, and reachability has no fairness");
+        if !only_facts {
+            return Err("a fact or signature can exclude the trace that continues a finite path");
         }
         Ok(Property::Reachable(predicate))
     }
 
     /// Lists the command and its bounds, including the ones that Alloy supplies.
-    fn command(&self, command: &Command) -> [Declaration<'a>; 4] {
-        let bound = |id, explicit: Option<&Range<usize>>, role, (text, default_role)| match explicit
-        {
-            Some(span) => self.declaration(id, span, Meaning::Fact { role }),
-            None => Declaration {
-                text,
-                ..self.declaration(id, &command.span, Meaning::Fact { role: default_role })
-            },
-        };
+    fn command(&self, command: &Command, goal: &Goal<'_, 'a>) -> [Declaration<'a>; 4] {
         let role = match command.kind {
             CommandKind::Check => "check command",
             CommandKind::Run => "run command",
         };
         let scope = command.scope.as_ref();
-        let sizes = scope.filter(|scope| scope.overall || !scope.signatures.is_empty());
+        let sizes = scope.filter(|s| s.overall.is_some() || !s.signatures.is_empty());
+        let mut signatures = self.bound(
+            "$scope",
+            command,
+            sizes.map(|scope| &scope.span),
+            "signature scope",
+            (
+                "default: 3 for each top-level signature without its own bound",
+                "default signature scope",
+            ),
+        );
+        if let Err(reason) = check_effective(self.tokens, &self.items, scope) {
+            signatures.meaning = Meaning::Unsupported { reason };
+        }
+        let horizon = scope.and_then(|scope| scope.steps.as_ref());
+        let mut steps = self.bound(
+            "$steps",
+            command,
+            horizon,
+            "time horizon",
+            ("default: 1..10 steps", "default time horizon"),
+        );
+        if !self.has_horizon(goal) {
+            steps.meaning = Meaning::Unsupported {
+                reason: "Alloy might treat the command as static, without a time horizon",
+            };
+            if horizon.is_none() {
+                steps.text = "default: undetermined";
+            }
+        }
+        let int = self.bound(
+            "$int",
+            command,
+            scope.and_then(|scope| scope.int.as_ref()),
+            "integer bitwidth",
+            ("default: 4 int", "default integer bitwidth"),
+        );
         [
             self.declaration("$command", &command.span, Meaning::Fact { role }),
-            bound(
-                "$scope",
-                sizes.map(|scope| &scope.span),
-                "signature scope",
-                (
-                    "default: 3 for each top-level signature",
-                    "default signature scope",
-                ),
-            ),
-            bound(
-                "$steps",
-                scope.and_then(|scope| scope.steps.as_ref()),
-                "time horizon",
-                ("default: 1..10 steps", "default time horizon"),
-            ),
-            bound(
-                "$int",
-                scope.and_then(|scope| scope.int.as_ref()),
-                "integer bitwidth",
-                ("default: 4 int", "default integer bitwidth"),
-            ),
+            signatures,
+            steps,
+            int,
         ]
     }
-}
 
-fn direct_temporal(text: &[&str]) -> Temporal {
-    text.iter()
-        .map(|token| operator(token))
-        .fold(Temporal::State, Temporal::max)
+    /// Lists an explicit bound, or the default text and role at the command's line.
+    fn bound(
+        &self,
+        id: &'a str,
+        command: &Command,
+        explicit: Option<&Range<usize>>,
+        role: &'a str,
+        (text, default_role): (&'a str, &'a str),
+    ) -> Declaration<'a> {
+        match explicit {
+            Some(span) => self.declaration(id, span, Meaning::Fact { role }),
+            None => Declaration {
+                text,
+                ..self.declaration(id, &command.span, Meaning::Fact { role: default_role })
+            },
+        }
+    }
+
+    /// Whether Alloy certainly looks for traces. It does not follow calls to decide this.
+    fn has_horizon(&self, goal: &Goal<'_, 'a>) -> bool {
+        let is_temporal =
+            |body: &Range<usize>| direct_temporal(&self.texts(body)) > Temporal::State;
+        is_temporal(&goal.body)
+            || self.items.iter().any(|item| match item.kind {
+                ItemKind::Signature => self.texts(&item.span).contains(&"var"),
+                ItemKind::Fact => is_temporal(&item.body),
+                _ => false,
+            })
+    }
 }
 
 /// Whether balanced text is one pair of parentheses or braces with its contents.

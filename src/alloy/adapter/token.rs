@@ -28,6 +28,11 @@ pub(super) fn source<'a>(text: &'a str, tokens: &[Token<'a>], range: &Range<usiz
     }
 }
 
+pub(super) fn texts<'a>(tokens: &[Token<'a>], range: &Range<usize>) -> Vec<&'a str> {
+    let tokens = &tokens[range.clone()];
+    tokens.iter().map(|token| token.text).collect()
+}
+
 /// Splits a module into tokens without comments and whitespace.
 pub(super) fn tokenize(text: &str) -> Vec<Token<'_>> {
     let mut lexer = Lexer {

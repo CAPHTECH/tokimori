@@ -6,10 +6,10 @@ use crate::alloy::{CommandKind, ExtractError};
 use super::token::{Kind, Token};
 
 /// The words that a `Name` cannot be, apart from the rejected tokens.
-const RESERVED: [&str; 25] = [
+const RESERVED: [&str; 26] = [
     "module", "open", "enum", "private", "let", "var", "abstract", "one", "lone", "some", "sig",
     "extends", "in", "fact", "pred", "fun", "assert", "check", "run", "for", "but", "exactly",
-    "expect", "steps", "int",
+    "expect", "steps", "int", "Int",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +21,24 @@ pub(super) enum ItemKind {
     Assertion,
 }
 
+/// What precedes the body of a signature declaration.
+#[derive(Debug)]
+pub(super) struct Signature {
+    pub(super) abstracted: bool,
+    pub(super) variable: bool,
+    /// The token `one`, `lone` or `some`.
+    pub(super) multiplicity: Option<usize>,
+    pub(super) parent: Parent,
+}
+
+#[derive(Debug)]
+pub(super) enum Parent {
+    None,
+    Extends(usize),
+    /// The signature is declared with `in`.
+    Subset,
+}
+
 /// A declaration. Every position and range counts tokens.
 #[derive(Debug)]
 pub(super) struct Item {
@@ -28,9 +46,12 @@ pub(super) struct Item {
     /// A signature declaration can have several names.
     pub(super) names: Vec<usize>,
     pub(super) span: Range<usize>,
-    pub(super) has_parameters: bool,
+    /// The contents of the parameter brackets.
+    pub(super) parameters: Range<usize>,
     /// The contents of the last body, without its braces.
     pub(super) body: Range<usize>,
+    /// Present exactly for a signature.
+    pub(super) signature: Option<Signature>,
 }
 
 #[derive(Debug)]
@@ -52,12 +73,19 @@ pub(super) struct Command {
 #[derive(Debug, Default)]
 pub(super) struct Scope {
     pub(super) span: Range<usize>,
-    /// Whether there is a number for all signatures.
-    pub(super) overall: bool,
-    /// The names of the signatures that have an entry.
-    pub(super) signatures: Vec<usize>,
+    /// The number for all signatures.
+    pub(super) overall: Option<usize>,
+    pub(super) signatures: Vec<Entry>,
     pub(super) steps: Option<Range<usize>>,
     pub(super) int: Option<Range<usize>>,
+}
+
+/// The bound of one signature.
+#[derive(Debug)]
+pub(super) struct Entry {
+    pub(super) name: usize,
+    pub(super) number: usize,
+    pub(super) exact: bool,
 }
 
 #[derive(Debug)]
@@ -67,6 +95,11 @@ pub(super) enum Element {
 }
 
 type Parsed<'a, T> = Result<T, ExtractError<'a>>;
+
+/// Whether a word can be a `Name`.
+pub(super) fn is_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic()) && !RESERVED.contains(&text)
+}
 
 /// Reads every item and command in source order.
 pub(super) fn parse<'a>(tokens: &[Token<'a>]) -> Parsed<'a, Vec<Element>> {
@@ -129,12 +162,9 @@ impl<'a> Parser<'_, 'a> {
     }
 
     fn is_name(&self, index: usize) -> bool {
-        self.tokens.get(index).is_some_and(|token| {
-            token.kind == Kind::Word
-                && !token.text.starts_with('_')
-                && !RESERVED.contains(&token.text)
-                && token.text != "Int"
-        })
+        self.tokens
+            .get(index)
+            .is_some_and(|token| token.kind == Kind::Word && is_name(token.text))
     }
 
     fn name(&mut self) -> Parsed<'a, usize> {
@@ -204,7 +234,7 @@ impl<'a> Parser<'_, 'a> {
 
     fn signature(&mut self) -> Parsed<'a, Item> {
         let start = self.next;
-        let (mut variable, mut abstracted, mut multiplicity) = (false, false, false);
+        let (mut variable, mut abstracted, mut multiplicity) = (None, None, None);
         while !self.eat("sig") {
             let seen = match self.peek() {
                 "var" => &mut variable,
@@ -212,19 +242,20 @@ impl<'a> Parser<'_, 'a> {
                 "one" | "lone" | "some" => &mut multiplicity,
                 _ => return Err(self.unexpected()),
             };
-            if *seen {
+            if seen.replace(self.next).is_some() {
                 return Err(self.unexpected());
             }
-            *seen = true;
             self.next += 1;
         }
         let mut names = vec![self.name()?];
         while self.eat(",") {
             names.push(self.name()?);
         }
+        let mut parent = Parent::None;
         if self.eat("extends") {
-            self.name()?;
+            parent = Parent::Extends(self.name()?);
         } else if self.eat("in") {
+            parent = Parent::Subset;
             self.name()?;
             while self.eat("+") {
                 self.name()?;
@@ -238,8 +269,14 @@ impl<'a> Parser<'_, 'a> {
             kind: ItemKind::Signature,
             names,
             span: start..self.next,
-            has_parameters: false,
+            parameters: start..start,
             body,
+            signature: Some(Signature {
+                abstracted: abstracted.is_some(),
+                variable: variable.is_some(),
+                multiplicity,
+                parent,
+            }),
         })
     }
 
@@ -247,29 +284,29 @@ impl<'a> Parser<'_, 'a> {
         let start = self.next;
         self.next += 1;
         let name = self.name()?;
-        self.item(ItemKind::Fact, start, name, false)
+        self.item(ItemKind::Fact, start, name, start..start)
     }
 
     fn assertion(&mut self) -> Parsed<'a, Item> {
         let start = self.next;
         self.next += 1;
         let name = self.name()?;
-        self.item(ItemKind::Assertion, start, name, false)
+        self.item(ItemKind::Assertion, start, name, start..start)
     }
 
     fn predicate(&mut self) -> Parsed<'a, Item> {
         let start = self.next;
         self.next += 1;
         let name = self.name()?;
-        let has_parameters = self.parameters()?;
-        self.item(ItemKind::Predicate, start, name, has_parameters)
+        let parameters = self.parameters()?;
+        self.item(ItemKind::Predicate, start, name, parameters)
     }
 
     fn function(&mut self) -> Parsed<'a, Item> {
         let start = self.next;
         self.next += 1;
         let name = self.name()?;
-        let has_parameters = self.parameters()?;
+        let parameters = self.parameters()?;
         self.expect(":")?;
         let result = self.next;
         while self.next == result || self.peek() != "{" {
@@ -278,12 +315,15 @@ impl<'a> Parser<'_, 'a> {
                 _ => return Err(self.unexpected()),
             }
         }
-        self.item(ItemKind::Function, start, name, has_parameters)
+        self.item(ItemKind::Function, start, name, parameters)
     }
 
-    /// Reads optional parameters and returns whether there are any.
-    fn parameters(&mut self) -> Parsed<'a, bool> {
-        Ok(self.peek() == "[" && !self.brackets("[")?.is_empty())
+    fn parameters(&mut self) -> Parsed<'a, Range<usize>> {
+        if self.peek() == "[" {
+            self.brackets("[")
+        } else {
+            Ok(self.next..self.next)
+        }
     }
 
     /// Reads the body, which ends the item.
@@ -292,15 +332,16 @@ impl<'a> Parser<'_, 'a> {
         kind: ItemKind,
         start: usize,
         name: usize,
-        has_parameters: bool,
+        parameters: Range<usize>,
     ) -> Parsed<'a, Item> {
         let body = self.brackets("{")?;
         Ok(Item {
             kind,
             names: vec![name],
             span: start..self.next,
-            has_parameters,
+            parameters,
             body,
+            signature: None,
         })
     }
 
@@ -344,14 +385,12 @@ impl<'a> Parser<'_, 'a> {
 
     fn scope(&mut self) -> Parsed<'a, Scope> {
         let start = self.next;
-        let mut scope = Scope {
-            overall: self.is_number() && !self.number_begins_entry(),
-            ..Scope::default()
-        };
-        if scope.overall {
+        let mut scope = Scope::default();
+        if self.is_number() && !self.number_begins_entry() {
+            scope.overall = Some(self.next);
             self.next += 1;
         }
-        if !scope.overall || self.eat("but") {
+        if scope.overall.is_none() || self.eat("but") {
             let mut names = HashSet::new();
             self.entry(&mut scope, &mut names)?;
             while self.eat(",") {
@@ -373,6 +412,7 @@ impl<'a> Parser<'_, 'a> {
     fn entry(&mut self, scope: &mut Scope, names: &mut HashSet<&'a str>) -> Parsed<'a, ()> {
         let start = self.next;
         let exactly = self.eat("exactly");
+        let number = self.next;
         let low = self.number()?;
         let mut high = low;
         let range = !exactly && self.eat("..");
@@ -388,7 +428,11 @@ impl<'a> Parser<'_, 'a> {
             scope.int.replace(start..self.next).is_none()
         } else {
             let name = self.peek();
-            scope.signatures.push(self.name()?);
+            scope.signatures.push(Entry {
+                name: self.name()?,
+                number,
+                exact: exactly,
+            });
             names.insert(name)
         };
         if accepted {

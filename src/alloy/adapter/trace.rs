@@ -157,8 +157,11 @@ impl<'i, 'a> Checker<'i, 'a> {
     }
 
     fn tuples(&mut self, state: usize, relation: &Relation<'a>) -> Result<(), ImportError> {
+        let Some(first) = relation.tuples.first() else {
+            return Ok(());
+        };
+        let length = *self.lengths.entry(relation.name).or_insert(first.len());
         for tuple in &relation.tuples {
-            let length = *self.lengths.entry(relation.name).or_insert(tuple.len());
             if tuple.is_empty() || tuple.len() != length {
                 return Err(ImportError::InvalidTuple {
                     state,
