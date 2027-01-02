@@ -18,6 +18,8 @@ use support::{hostile, outbox, worker, Input};
 
 const WORKER: &str = include_str!("generated/worker_spec.rs");
 const OUTBOX: &str = include_str!("generated/outbox_spec.rs");
+/// The attribute before each generated test.
+const TEST: &str = "\n#[::core::prelude::v1::test]\n";
 
 fn text((inventory, mapping, config): &Input) -> String {
     generate(inventory, mapping, config).expect("valid inputs")
@@ -95,10 +97,10 @@ fn limits_and_terminal_policies_are_written_out() {
     let generated = text(&(inventory, mapping, config));
     assert!(generated.contains(
         "
-    model_states: Some(1),
-    automaton_states: Some(2),
-    product_states: Some(3),
-    product_edges: Some(4),
+    model_states: ::core::option::Option::Some(1),
+    automaton_states: ::core::option::Option::Some(2),
+    product_states: ::core::option::Option::Some(3),
+    product_edges: ::core::option::Option::Some(4),
 "
     ));
     let (finishes, lost) = generated.split_once("fn worker_is_never_lost").unwrap();
@@ -252,20 +254,24 @@ fn expressions_cannot_leave_their_place() {
         "'\\u{28}'",
         "Tag::<'static>(a)",
         "\"配達\"",
+        "a + b",
     ] {
         let (inventory, mut mapping, config) = outbox();
         mapping.predicates[3].atom = expression;
         let generated = text(&(inventory, mapping, config));
         assert!(
-            generated.contains(&format!("        // Trigger\n        {expression},\n")),
+            generated.contains(&format!(
+                "            // Trigger\n            {expression},\n"
+            )),
             "{expression:?}"
         );
     }
 }
 
-/// Mapped expressions come before every local name, so a local cannot change their meaning.
+/// A mapped expression sees no local name, cannot end the test and is not part of another
+/// expression that could regroup it. The script compiles such expressions.
 #[test]
-fn no_local_is_in_scope_for_a_mapped_expression() {
+fn mapped_expressions_are_isolated() {
     let (inventory, mut mapping, config) = outbox();
     mapping.model = "MAPPED { model }";
     for row in &mut mapping.predicates {
@@ -273,18 +279,25 @@ fn no_local_is_in_scope_for_a_mapped_expression() {
     }
     (mapping.actions[0].rust, mapping.actions[1].rust) = ("MAPPED(0)", "MAPPED(1)");
     let generated = text(&(inventory, mapping, config));
-    let (_, tests) = generated.split_once("\n#[test]\n").unwrap();
+    let (_, tests) = generated.split_once(TEST).unwrap();
     let (tests, _) = tests.split_once("\nmod tokimori_generated {").unwrap();
     let mut count = 0;
-    for test in tests.split("\n#[test]\n") {
+    for test in tests.split(TEST) {
         let (_, body) = test.split_once("() {\n").unwrap();
         let (body, _) = body.split_once("\n}\n").unwrap();
         // The first statement binds them all at once. Nothing is bound before or within it.
-        let (first, rest) = body.split_once("\n    );\n").expect("one first statement");
+        let (first, rest) = body
+            .split_once("\n        )\n    });\n")
+            .expect("one first statement");
         let bound = first.strip_prefix("    let (model, ").expect(first);
-        let (_, values) = bound.split_once(") = (\n").expect(first);
+        let (_, values) = bound
+            .split_once(") = tokimori_generated::mapped(|| {\n        (\n")
+            .expect(first);
         assert!(!values.contains("let "), "{first}");
-        assert!(values.contains("&MAPPED { model },"), "{first}");
+        assert!(
+            values.contains("\n            MAPPED { model },\n"),
+            "{first}"
+        );
         assert!(!rest.contains("MAPPED"), "{rest}");
         count += 1;
     }
@@ -369,11 +382,19 @@ fn test_names_are_unique_plain_identifiers() {
             "{test:?}"
         );
     }
-    for test in ["_a", "union", "a1", "A_b", "model", "tokimori_generated"] {
+    for test in [
+        "_a",
+        "union",
+        "a1",
+        "A_b",
+        "model",
+        "None",
+        "tokimori_generated",
+    ] {
         let (inventory, mut mapping, config) = outbox();
         mapping.tests[1].test = test;
         let generated = text(&(inventory, mapping, config));
-        assert!(generated.contains(&format!("#[test]\nfn {test}() {{\n")));
+        assert!(generated.contains(&format!("{TEST}fn {test}() {{\n")));
     }
 
     // The later declaration in the inventory is the duplicate, wherever its row is.
@@ -444,7 +465,7 @@ fn each_response_has_one_expected_trigger() {
             .unwrap();
         let (test, _) = test.split_once("\n}\n").unwrap();
         assert!(test.ends_with(&format!(
-            "evidence.expect_trigger(model, report.trigger, \"{name}\");"
+            "evidence.expect_trigger(&model, report.trigger, \"{name}\");"
         )));
     }
 }
@@ -602,6 +623,63 @@ fn status_protects_handwritten_and_edited_files() {
             matches!(found, Missing | Current | Stale),
             "{name}"
         );
+    }
+}
+
+/// Every header byte is part of the marker, the format line or the digest line. Only the version
+/// number can differ without an edit, because an earlier release may have written it.
+#[test]
+fn status_notices_an_edit_to_any_header_byte() {
+    let header = OUTBOX.match_indices('\n').nth(2).unwrap().0;
+    for index in 0..=header {
+        for replacement in ["", "~", "\n"] {
+            let mut edited = OUTBOX.to_string();
+            edited.replace_range(index..=index, replacement);
+            if edited == OUTBOX {
+                continue;
+            }
+            let expected = if index <= MARKER.len() {
+                Status::Handwritten
+            } else {
+                Status::Edited
+            };
+            assert_eq!(
+                status(Some(&edited), OUTBOX),
+                expected,
+                "byte {index} as {replacement:?}"
+            );
+        }
+    }
+
+    let with = |line: &str| OUTBOX.replacen("// Format: 1\n", &format!("{line}\n"), 1);
+    for line in [
+        "#![allow(non_snake_case)]",
+        "fn by_hand() {}",
+        "",
+        "// Format:",
+        "// Format: ",
+        "// Format: one",
+        "// Format: 1 // kept by hand",
+        "// Format: 1 ",
+        " // Format: 1",
+        "// Format:  1",
+        "// Format: 01",
+        "// Format: +1",
+        "// Format: -1",
+        "// Format: 1.0",
+        "// Format: \u{661}",
+        "// Format: 1\r",
+        "// Format: 1\nfn by_hand() {}",
+    ] {
+        assert_eq!(
+            status(Some(&with(line)), OUTBOX),
+            Status::Edited,
+            "{line:?}"
+        );
+    }
+    for version in ["0", "2", "10", "123456789012345678901234567890"] {
+        let other = with(&format!("// Format: {version}"));
+        assert_eq!(status(Some(&other), OUTBOX), Status::Stale, "{version}");
     }
 }
 
