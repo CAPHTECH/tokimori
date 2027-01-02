@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    iter,
     str::Chars,
 };
 
@@ -57,6 +58,7 @@ fn properties<'a>(
         .map(|binding| (binding.declaration.id, binding.test))
         .collect();
     let expected: HashSet<_> = config.triggers.iter().map(|row| row.declaration).collect();
+    let used = words(mapping);
     let mut names = HashSet::new();
     let mut responses = HashSet::new();
     for item in &inventory.declarations {
@@ -68,7 +70,7 @@ fn properties<'a>(
             problems.push(Diagnostic::UnsupportedFormula { declaration });
         }
         if let Some(&test) = tests.get(declaration) {
-            if !is_test_name(test) {
+            if !is_test_name(test) || used.contains(test) {
                 problems.push(Diagnostic::InvalidTestName { declaration, test });
             } else if !names.insert(test) {
                 problems.push(Diagnostic::DuplicateTestName { declaration, test });
@@ -82,6 +84,18 @@ fn properties<'a>(
         }
     }
     responses
+}
+
+/// Returns every word in a mapped expression. A test with such a name would hide an item that the
+/// expression takes from a glob import.
+fn words<'a>(mapping: &Mapping<'a>) -> HashSet<&'a str> {
+    let atoms = mapping.predicates.iter().map(|row| row.atom);
+    let actions = mapping.actions.iter().map(|row| row.rust);
+    iter::once(mapping.model)
+        .chain(atoms)
+        .chain(actions)
+        .flat_map(|text| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
+        .collect()
 }
 
 fn triggers<'a>(
@@ -113,13 +127,12 @@ fn is_test_name(name: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         && !RESERVED.contains(&name)
-        // The file defines this constant in the same namespace.
-        && name != "TOKIMORI_LIMITS"
 }
 
 /// Whether the text stays in the place of one expression on one line. The compiler checks the rest.
 fn is_expression(text: &str) -> bool {
-    if text.contains(is_hidden) || text.contains("//") || text.contains("/*") {
+    let forbidden = ["//", "/*", "tokimori_generated"];
+    if text.contains(is_hidden) || forbidden.iter().any(|part| text.contains(part)) {
         return false;
     }
     let mut open = Vec::new();

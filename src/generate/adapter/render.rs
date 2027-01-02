@@ -10,7 +10,7 @@ use crate::{
 
 use super::super::{Config, Diagnostic, Trigger};
 use super::{
-    runtime::RUNTIME,
+    runtime::{AFTER_LIMITS, BEFORE_LIMITS},
     text::{quoted_list, Quoted},
 };
 
@@ -36,22 +36,23 @@ pub(super) fn render<'a>(
     for declaration in &inventory.declarations {
         out.push_str(&rows.summary(declaration)?);
     }
-    out.push_str("#![cfg_attr(rustfmt, rustfmt_skip)]\n\n");
+    out.push_str("#![cfg_attr(rustfmt, rustfmt_skip)]\n");
+    if !config.imports.is_empty() {
+        out.push('\n');
+    }
     for import in &config.imports {
         out.push_str(import);
         out.push('\n');
     }
-    if !config.imports.is_empty() {
-        out.push('\n');
-    }
-    out.push_str(&limits(&config.limits));
     for declaration in &inventory.declarations {
         if let Meaning::Property { property, scope } = &declaration.meaning {
             out.push_str(&rows.test(declaration, property, *scope)?);
         }
     }
     out.push('\n');
-    out.push_str(RUNTIME);
+    out.push_str(BEFORE_LIMITS);
+    out.push_str(&limits(&config.limits));
+    out.push_str(AFTER_LIMITS);
     Ok(out)
 }
 
@@ -62,8 +63,10 @@ type Assumed<'a> = (&'a str, Assumption<'a>);
 struct Check {
     /// The locals bound after `model`.
     names: &'static str,
-    /// The mapped expressions for these locals. They are evaluated before any local is in scope.
+    /// The values of these locals. They are evaluated before any local is in scope.
     values: String,
+    /// The statement that builds the formula, if there is one.
+    property: String,
     /// The statements after the evidence.
     statements: String,
 }
@@ -189,13 +192,11 @@ impl<'i, 'a> Rows<'i, 'a> {
             "
 {comments}#[::core::prelude::v1::test]
 fn {test}() {{
-    let (model, {names}) = tokimori_generated::mapped(|| {{
-        (
-            // Model
-            {model},
-{values}        )
-    }});
-    let evidence = &tokimori_generated::Evidence {{
+    let (model, {names}) = (
+        // Model
+        {model},
+{values}    );
+{property}    let evidence = &tokimori_generated::Evidence {{
         requirements: &[{requirements}],
         declaration: {id},
         location: {location},
@@ -210,9 +211,10 @@ fn {test}() {{
             location = Quoted(&format!("{file}:{}", declaration.location.line)),
             revision = Quoted(revision),
             formula = Quoted(binding.formula),
-            model = self.model,
+            model = mapped(self.model),
             names = check.names,
             values = check.values,
+            property = check.property,
             statements = check.statements,
         ))
     }
@@ -285,8 +287,8 @@ fn {test}() {{
         ))
     }
 
-    fn atom(&self, name: &'a str) -> Result<&'a str, Diagnostic<'a>> {
-        find(&self.predicates, name, Subject::Predicate(name)).map(|row| row.atom)
+    fn atom(&self, name: &'a str) -> Result<String, Diagnostic<'a>> {
+        find(&self.predicates, name, Subject::Predicate(name)).map(|row| mapped(row.atom))
     }
 
     /// Returns the parts of the test that depend on the form of the property.
@@ -314,10 +316,10 @@ fn {test}() {{
     }
 
     fn formula(&self, name: &'a str, operators: &str) -> Result<Check, Diagnostic<'a>> {
-        let atom = self.atom(name)?;
         Ok(Check {
-            names: "property, fairness",
-            values: format!("            // Property\n            ::tokimori::atom({atom}){operators},\n"),
+            names: "predicate, fairness",
+            values: format!("        // Predicate\n        {},\n", self.atom(name)?),
+            property: format!("    let property = ::tokimori::atom(predicate){operators};\n"),
             statements:
                 "    let result = ::tokimori::check_fair_with_options(&model, &property, &fairness, options);
     let verdict = evidence.completed(result);
@@ -343,8 +345,9 @@ fn {test}() {{
         Ok(Check {
             names: "trigger, response, fairness",
             values: format!(
-                "            // Trigger\n            {trigger},\n            // Response\n            {response},\n"
+                "        // Trigger\n        {trigger},\n        // Response\n        {response},\n"
             ),
+            property: String::new(),
             statements: format!(
                 "    let result =
         ::tokimori::check_response_fair_with_options(&model, trigger, response, &fairness, options);
@@ -360,9 +363,10 @@ fn {test}() {{
         let atom = self.atom(name)?;
         Ok(Check {
             names: "target",
-            values: format!("            // Target\n            {atom},\n"),
+            values: format!("        // Target\n        {atom},\n"),
+            property: String::new(),
             statements:
-                "    let result = ::tokimori::find_state_with_limits(&model, target, TOKIMORI_LIMITS);
+                "    let result = ::tokimori::find_state_with_limits(&model, target, tokimori_generated::LIMITS);
     let path = evidence.completed(result);
     evidence.expect_reachable(&model, path);
 "
@@ -380,20 +384,18 @@ fn {test}() {{
                 Assumption::Strong(name) => ("Strong", self.rust_action(name)?),
             };
             elements.push_str(&format!(
-                "\n                // {}\n                ::tokimori::Fairness::{variant}({expression}),",
+                "\n            // {}\n            ::tokimori::Fairness::{variant}({expression}),",
                 Quoted(id)
             ));
         }
         if !elements.is_empty() {
-            elements.push_str("\n            ");
+            elements.push_str("\n        ");
         }
-        Ok(format!(
-            "            // Fairness\n            [{elements}],\n"
-        ))
+        Ok(format!("        // Fairness\n        [{elements}],\n"))
     }
 
-    fn rust_action(&self, name: &'a str) -> Result<&'a str, Diagnostic<'a>> {
-        find(&self.actions, name, Subject::Action(name)).map(|row| row.rust)
+    fn rust_action(&self, name: &'a str) -> Result<String, Diagnostic<'a>> {
+        find(&self.actions, name, Subject::Action(name)).map(|row| mapped(row.rust))
     }
 }
 
@@ -477,37 +479,32 @@ fn options(scope: Scope) -> String {
     };
     let idling = match scope.idling {
         Idling::AsModeled => "",
-        Idling::AtEveryState => "    evidence.expect_idling(&model, &fairness, TOKIMORI_LIMITS);\n",
+        Idling::AtEveryState => {
+            "    evidence.expect_idling(&model, &fairness, tokimori_generated::LIMITS);\n"
+        }
     };
     format!(
         "    let options = ::tokimori::CheckOptions {{
         terminal: ::tokimori::TerminalSemantics::{terminal},
-        limits: TOKIMORI_LIMITS,
+        limits: tokimori_generated::LIMITS,
     }};
 {idling}"
     )
 }
 
-fn limits(limits: &Limits) -> String {
-    format!(
-        "/// The limits for each search.
-const TOKIMORI_LIMITS: ::tokimori::Limits = ::tokimori::Limits {{
-    model_states: {},
-    automaton_states: {},
-    product_states: {},
-    product_edges: {},
-}};
-",
-        limit(limits.model_states),
-        limit(limits.automaton_states),
-        limit(limits.product_states),
-        limit(limits.product_edges),
-    )
+/// Evaluates one mapped expression in a closure of its own, apart from all other text.
+fn mapped(expression: &str) -> String {
+    format!("tokimori_generated::mapped(|| {expression})")
 }
 
-fn limit(limit: Option<usize>) -> String {
-    limit.map_or_else(
-        || "::core::option::Option::None".to_string(),
-        |count| format!("::core::option::Option::Some({count})"),
+/// Returns the fields of the limits in the private module.
+fn limits(limits: &Limits) -> String {
+    format!(
+        "        model_states: {:?},
+        automaton_states: {:?},
+        product_states: {:?},
+        product_edges: {:?},
+",
+        limits.model_states, limits.automaton_states, limits.product_states, limits.product_edges,
     )
 }

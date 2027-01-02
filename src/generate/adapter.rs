@@ -11,8 +11,6 @@ mod text;
 
 use text::{fnv1a, Quoted};
 
-const FORMAT_PREFIX: &str = "// Format: ";
-
 pub(super) fn display(diagnostic: &Diagnostic<'_>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let (problem, declaration) = match *diagnostic {
         Diagnostic::Mapping(inner) => return write!(f, "{inner}"),
@@ -60,9 +58,8 @@ pub(super) fn generate<'a>(
     }
     let body = render::render(inventory, mapping, config).map_err(|problem| vec![problem])?;
     let digest = digest_line(&body);
-    Ok(format!(
-        "{MARKER}\n{FORMAT_PREFIX}{FORMAT}\n{digest}\n{body}"
-    ))
+    let format = format_line();
+    Ok(format!("{MARKER}\n{format}\n{digest}\n{body}"))
 }
 
 pub(super) fn status(existing: Option<&str>, generated: &str) -> Status {
@@ -78,7 +75,7 @@ pub(super) fn status(existing: Option<&str>, generated: &str) -> Status {
     }
     let unedited = rest
         .split_once('\n')
-        .filter(|(format, _)| is_format_line(format))
+        .filter(|(format, _)| *format == format_line())
         .and_then(|(_, rest)| rest.split_once('\n'))
         .is_some_and(|(digest, body)| digest == digest_line(body));
     if unedited {
@@ -88,13 +85,9 @@ pub(super) fn status(existing: Option<&str>, generated: &str) -> Status {
     }
 }
 
-/// Whether some release can have written this line. The version can have any length.
-fn is_format_line(line: &str) -> bool {
-    line.strip_prefix(FORMAT_PREFIX).is_some_and(|version| {
-        !version.is_empty()
-            && version.bytes().all(|byte| byte.is_ascii_digit())
-            && (version == "0" || !version.starts_with('0'))
-    })
+/// The format line of the only known version.
+fn format_line() -> String {
+    format!("// Format: {FORMAT}")
 }
 
 fn digest_line(body: &str) -> String {

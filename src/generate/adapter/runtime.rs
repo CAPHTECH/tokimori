@@ -1,5 +1,5 @@
-/// The private module at the end of every generated file.
-pub(super) const RUNTIME: &str = r#"/// Reports each outcome with its evidence. This part is the same in every generated file.
+/// The private module at the end of every generated file, up to the fields of its limits.
+pub(super) const BEFORE_LIMITS: &str = r#"/// Reports each outcome with its evidence. Only the limits differ between generated files.
 #[allow(dead_code)]
 mod tokimori_generated {
     // Every name is absolute or imported here, so nothing outside this file can replace it.
@@ -19,9 +19,16 @@ mod tokimori_generated {
         Model, Path, ReplayError,
     };
 
-    /// Evaluates the mapped expressions. A `return` in one of them cannot end the test.
-    pub fn mapped<T>(expressions: impl FnOnce() -> T) -> T {
-        expressions()
+    /// The limits for each search.
+    pub const LIMITS: Limits = Limits {
+"#;
+
+/// The rest of the module.
+pub(super) const AFTER_LIMITS: &str = r#"    };
+
+    /// Evaluates one mapped expression. A `return` in it can only give its own value.
+    pub fn mapped<T>(expression: impl FnOnce() -> T) -> T {
+        expression()
     }
 
     pub struct Evidence {
