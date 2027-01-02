@@ -89,6 +89,10 @@ def rust_results(directory):
     transitions = re.findall(r"^transition: (\w+ \d+) (\w+) (\w+ \d+)$", output, re.M)
     transitions = [(tuple(source.split()), action.lower(), tuple(target.split()))
                    for source, action, target in transitions]
+    # The graph assertions name the Rust actions, so the source must have no other step branch.
+    branches = sorted(re.findall(r"^branch: (\w+)$", output, re.M))
+    actions = sorted({action for _, action, _ in transitions})
+    require(branches == actions, "example", f"step branches {branches}, Rust actions {actions}")
     return verdicts, states, transitions
 
 

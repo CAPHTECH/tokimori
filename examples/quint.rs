@@ -1,7 +1,8 @@
 //! Reads `examples/quint/delivery.qnt`, validates its mapping and checks the mapped properties.
 //!
 //! Run it with `cargo run --example quint --features quint`. No Quint installation is needed.
-//! `tools/check_quint.py` compares the printed states, transitions and verdicts with Quint's model checkers.
+//! `tools/check_quint.py` compares the printed branches, states, transitions and verdicts with
+//! Quint's model checkers.
 
 use tokimori::mapping::{validate, Meaning, Property};
 use tokimori::quint::read_inventory;
@@ -54,6 +55,13 @@ fn main() {
         SOURCE.file
     );
 
+    for declaration in &inventory.declarations {
+        if let Meaning::Fact { role } = &declaration.meaning {
+            if role.ends_with("branch") {
+                println!("branch: {}", declaration.id);
+            }
+        }
+    }
     for state in review::reachable() {
         println!("state: {:?} {}", state.phase, state.logged);
         for (action, next) in DeliveryModel.successors(&state) {

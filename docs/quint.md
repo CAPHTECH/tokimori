@@ -282,11 +282,12 @@ python3 tools/check_quint.py --quint path/to/quint
 The script runs the Rust example and Quint on the same source, and compares the results case by
 case. It fails on a mismatch, a missing case, another Quint version or output without a verdict.
 
-It also compares the two state graphs. The example prints the states and transitions of the Rust
-model without `Idle`. The script writes them as assertions in a Quint module that imports the
+It also compares the two state graphs. The example prints the step branches of the inventory, and
+the states and transitions of the Rust model without `Idle`. The branches must have the names of
+the Rust actions. The script writes the rest as assertions in a Quint module that imports the
 source, and checks them with TLC. Every state is one of the printed states. Each action is enabled
 in exactly the printed source states, and each of its steps leads to the printed target. TLC also
-finds the printed number of states and transitions, so the source has no others.
+finds the printed number of states and transitions.
 
 `quint verify` needs Java and downloads Apalache 0.62.4, which contains TLC, on first use. Set
 `QUINT_HOME` to choose the download directory. The default is `~/.quint`.
