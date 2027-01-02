@@ -90,8 +90,9 @@ and `Duplicate` otherwise.
 
 - M7 compares properties as recorded. For a `Formula` that includes the text and the order of the
   predicates, so a predicate left out of the binding is a mismatch.
-- Lists are compared entry by entry. A blank entry matches any entry, and the other entries and the
-  length still have to agree.
+- M7 compares predicate lists entry by entry, and M8 compares requirement IDs in any order. In both,
+  a blank entry matches any entry, and the other entries and the number of entries still have to
+  agree. For M9, a blank assumption ID supplies nothing.
 - For M8, a test without any requirement ID yields only `Missing`.
 - A blank value or a zero line yields `Invalid` and takes part in no lookup or comparison. A
   binding with an invalid reviewed field is not also reported as stale. A blank declaration ID or
