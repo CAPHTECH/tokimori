@@ -437,6 +437,7 @@ fn premises_bind_their_assumptions_to_the_property() {
         ("fa and fb implies eventually(p)", &[weak, strong]),
         ("(fb and fa) implies (eventually(p))", &[weak, strong]),
         ("and { fa, fb, } implies eventually(p)", &[weak, strong]),
+        ("((fa) and ((fb))) implies eventually(p)", &[weak, strong]),
         // `implies` binds more weakly than `and` and `leadsTo`.
         ("fa and fb implies p leadsTo p", &[weak, strong]),
     ] {
@@ -807,6 +808,39 @@ fn an_initial_action_without_an_established_boolean_type_is_unsupported() {
                 "{init}"
             ),
         }
+    }
+}
+
+/// The expected reading is the outermost operator in the output of `quint parse`, version 0.35.1.
+#[test]
+fn an_initial_assignment_ends_before_a_weaker_operator() {
+    for (init, is_assignment) in [
+        ("b' = and { b, b }", true),
+        ("b' = or { b, b }", true),
+        ("b' = b.and(b)", true),
+        ("b' = b.or(b)", true),
+        ("b' = (b and b)", true),
+        ("b' = if (b) b else b and b", true),
+        ("b' = r.ok", true),
+        ("f' = i => i and b", true),
+        ("x' = 0 -> 1", false),
+        ("b' = b and b", false),
+        ("b' = b or b", false),
+        ("b' = b iff b", false),
+        ("b' = b implies b", false),
+        ("b' = b.not() and b", false),
+        ("b' = r.ok and b", false),
+    ] {
+        let text = format!(
+            "module m {{ var x: int var b: bool var f: bool => bool var r: {{ ok: bool }}
+  action init = {init} action a = x' = 1 action step = any {{ a }} invariant ok = x >= 0 }}"
+        );
+        let inventory = read(&text, &["ok"], &[]).unwrap();
+        assert_eq!(
+            matches!(meaning(&inventory, "init"), Meaning::Fact { .. }),
+            is_assignment,
+            "{init}"
+        );
     }
 }
 

@@ -836,6 +836,9 @@ fn module_syntax_outside_the_subset_is_located() {
         ("Low == x <= N", "  \nLow == x <= N\n/\\ y = 0", 11),
         ("Low == x <= N", "Low == □x", 9),
         ("Low == x <= N", "Low == x = \"open", 9),
+        ("Low == x <= N", "Low == x = \"a\nb\"", 9),
+        ("Low == x <= N", "Low == x IN N", 9),
+        ("Low == x <= N", "Low == LET a == 1", 9),
         ("Low == x <= N", "(* open (* *)\nLow == x <= N", 9),
         ("====\n", "====\nmore\n", 15),
         ("---- MODULE Base ----", "---- MODULE Base", 1),
@@ -1320,6 +1323,16 @@ fn symbols_are_split_as_in_tlc() {
 }
 
 #[test]
+fn numbers_can_have_another_base() {
+    // TLC reads the sum as 293.
+    let body = "x <= \\b101 + \\o17 + \\hFF + \\B1 + \\O7 + \\Ha";
+    let module = replaced(BASE, "x <= N", body);
+    let inventory = read(&module, BASE_CONFIG).unwrap();
+    let low = inventory.declarations.iter().find(|d| d.id == "Low");
+    assert!(low.unwrap().text.ends_with(body));
+}
+
+#[test]
 fn definitions_in_let_have_no_parameter_list() {
     // SANY accepts all of these bodies. An infix definition has no parameter list, and its body is
     // read for names and levels like any other.
@@ -1329,7 +1342,11 @@ fn definitions_in_let_have_no_parameter_list() {
     ] {
         module_error("x <= N", body, 9, ErrorKind::Syntax);
     }
-    for body in ["LET n == N IN x <= n", "LET a ++ b == a + b IN x ++ 0 <= N"] {
+    for body in [
+        "LET n == N IN x <= n",
+        "LET n == LET m == N IN m IN x <= n",
+        "LET a ++ b == a + b IN x ++ 0 <= N",
+    ] {
         let module = replaced(BASE, "x <= N", body);
         assert!(read(&module, BASE_CONFIG).is_ok(), "{body}");
     }
