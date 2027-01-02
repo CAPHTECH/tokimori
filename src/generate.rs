@@ -206,8 +206,8 @@ impl fmt::Display for Diagnostic<'_> {
 ///
 /// The text depends only on the arguments. The order of the rows in the mapping and in
 /// [`Config::triggers`] does not affect it. The file uses the `tokimori` crate with its default
-/// features. The model's `State` needs [`Debug`](fmt::Debug), and its `Action` needs
-/// [`Debug`](fmt::Debug) and [`Eq`].
+/// features. The model expression must give an owned value. The model's `State` needs
+/// [`Debug`](fmt::Debug), and its `Action` needs [`Debug`](fmt::Debug) and [`Eq`].
 ///
 /// # Errors
 ///
@@ -231,7 +231,8 @@ pub enum Status {
     Current,
     /// The file is unedited output of this generator for other inputs or another format.
     Stale,
-    /// The file has the [`MARKER`], and its digest is absent or does not match its contents.
+    /// The file has the [`MARKER`], and its format line or its digest is malformed, or the digest
+    /// does not match its contents.
     Edited,
     /// The file does not begin with the [`MARKER`] line.
     Handwritten,
