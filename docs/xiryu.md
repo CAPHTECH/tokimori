@@ -207,9 +207,9 @@ A trailing comment or a missing space around `==` also makes a declaration unsup
 
 Any other line stops extraction, with or without an annotation, because it can change the model
 that the other declarations describe. This covers other modes, `assume`, `rule`, `init`,
-variables, `include`, guards, `*` as a source state, and unknown directives. A comment that hides a
-carriage return, another control character except a tab, or a Unicode line or paragraph separator
-is refused too, as in xiryu.
+variables, `include`, guards, `*` as a source state, and unknown directives. A line with a carriage
+return outside its line ending, another control character except a tab, or a Unicode line or
+paragraph separator is refused too, because it can hide text from a reviewer.
 
 | `ExtractError` | Cause |
 |---|---|

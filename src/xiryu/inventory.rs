@@ -77,7 +77,7 @@ enum Declared<'a> {
 }
 
 fn parse_line(raw: &str) -> Option<Form<'_>> {
-    // xiryu refuses these characters in comments too, because they can hide a directive.
+    // Refused in comments too, because these characters can hide a directive.
     if raw
         .chars()
         .any(|c| (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}'))

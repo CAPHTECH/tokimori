@@ -21,6 +21,8 @@ This is the expected result for the faulty version in the [delivery design examp
 | Check that every specification declaration has a current, reviewed binding to Rust | [Specification-to-test mappings](mapping.md) · [Runnable example](../examples/mapping.rs) |
 | Follow a specification through the implementation, tests, and counterexample | [Delivery design example](delivery.md) |
 | Inspect a response result, replay a witness, find an unexpected stop, or inspect search counts | [Runnable diagnostics example](../examples/diagnostics.rs) |
+| Extract declarations and fairness assumptions from a xiryu specification | [Fairness-aware inventory](xiryu.md#extract-a-fairness-aware-inventory) · [Runnable example](../examples/xiryu_fairness.rs) |
+| Add an adapter for another specification language | [Adapter guide](mapping.md#adding-an-adapter) |
 | Export a Rust counterexample for xiryu or interpret the per-declaration report | [xiryu integration](xiryu.md) · [Specification-to-test rules](spec-to-test.md) |
 | Review the Rust public API and the design of the Büchi automaton checker | [Model checker design](checker.md#public-api) |
 | Check fairness assumptions or terminal execution scope | [Fairness-aware checks](checker.md#fairness-aware-checks) · [Fair response example](../examples/fair_response.rs) · [Scheduler comparison with xiryu](xiryu.md#compare-a-scheduler-with-explicit-fairness) |
