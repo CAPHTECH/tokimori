@@ -19,6 +19,7 @@ pub(super) fn display(diagnostic: &Diagnostic<'_>, f: &mut fmt::Formatter<'_>) -
     f.write_char(' ')?;
     match diagnostic.subject {
         Subject::Field(name) => write!(f, "field `{name}`"),
+        Subject::Row { list, index, field } => write!(f, "`{list}[{index}].{field}`"),
         Subject::Source(file) => write!(f, "source `{}`", OneLine(file)),
         Subject::Declaration => f.write_str("declaration"),
         Subject::Binding => f.write_str("binding kind"),
@@ -56,13 +57,13 @@ fn category_name(category: Category) -> &'static str {
     }
 }
 
-/// Escapes line breaks and other control characters in caller-supplied text.
+/// Escapes control characters in caller-supplied text.
 struct OneLine<'a>(&'a str);
 
 impl fmt::Display for OneLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for character in self.0.chars() {
-            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            if character.is_control() {
                 write!(f, "{}", character.escape_default())?;
             } else {
                 f.write_char(character)?;
@@ -79,21 +80,27 @@ pub(super) fn validate<'a>(
     let mut validator = Validator::new(inventory);
 
     validator.inventory_sources(&inventory.sources);
-    for declaration in &inventory.declarations {
-        validator.declaration(declaration);
+    for (index, declaration) in inventory.declarations.iter().enumerate() {
+        validator.declaration(declaration, ("inventory.declarations", index));
     }
     validator.inventory_contents(inventory);
 
-    validator.nonblank("model", mapping.model, Context::default());
+    if blank(mapping.model) {
+        validator.report(
+            Category::Invalid,
+            Subject::Field("model"),
+            Context::default(),
+        );
+    }
     validator.reviewed_sources(&inventory.sources, &mapping.sources);
-    for binding in &mapping.tests {
-        validator.test(binding);
+    for (index, binding) in mapping.tests.iter().enumerate() {
+        validator.test(binding, ("mapping.tests", index));
     }
-    for binding in &mapping.assumptions {
-        validator.assumption(binding);
+    for (index, binding) in mapping.assumptions.iter().enumerate() {
+        validator.assumption(binding, ("mapping.assumptions", index));
     }
-    for binding in &mapping.facts {
-        validator.fact(binding);
+    for (index, binding) in mapping.facts.iter().enumerate() {
+        validator.fact(binding, ("mapping.facts", index));
     }
     validator.unbound_declarations();
     validator.predicates(&mapping.predicates);
@@ -114,6 +121,9 @@ struct Context<'a> {
     test: Option<&'a str>,
 }
 
+/// The list that holds an entry, and the entry's index.
+type Position = (&'static str, usize);
+
 /// A predicate or action row: its subject, source name and Rust expression.
 type Row<'a> = (Subject<'a>, &'a str, &'a str);
 
@@ -123,7 +133,7 @@ struct Validator<'i, 'a> {
     by_id: HashMap<&'a str, &'i Declaration<'a>>,
     /// The revision of the first source with each file.
     revisions: HashMap<&'a str, &'a str>,
-    /// For each target ID, the assumptions that apply to it in inventory order.
+    /// For each property ID, the assumptions that apply to it in inventory order.
     applicable: HashMap<&'a str, Vec<&'a str>>,
     /// The bound declarations, with the test name if there is one.
     bound: HashMap<&'a str, Option<&'a str>>,
@@ -152,6 +162,9 @@ impl<'i, 'a> Validator<'i, 'a> {
         for declaration in declarations.iter().filter(|d| !blank(d.id)) {
             if let Meaning::Assumption { applies_to, .. } = &declaration.meaning {
                 for target in applies_to {
+                    if target_problem(&by_id, target).is_some() {
+                        continue;
+                    }
                     let assumptions = applicable.entry(*target).or_default();
                     if assumptions.last() != Some(&declaration.id) {
                         assumptions.push(declaration.id);
@@ -180,47 +193,122 @@ impl<'i, 'a> Validator<'i, 'a> {
         });
     }
 
-    fn nonblank(&mut self, field: &'static str, value: &str, context: Context<'a>) {
-        if blank(value) {
-            self.report(Category::Invalid, Subject::Field(field), context);
+    /// Reports an invalid field. Without a declaration ID, the position identifies the entry.
+    fn invalid(&mut self, field: &'static str, (list, index): Position, context: Context<'a>) {
+        let subject = if context.declaration.is_some() {
+            Subject::Field(field)
+        } else {
+            Subject::Row { list, index, field }
+        };
+        self.report(Category::Invalid, subject, context);
+    }
+
+    fn nonblank(
+        &mut self,
+        field: &'static str,
+        values: &[&str],
+        position: Position,
+        context: Context<'a>,
+    ) {
+        for _ in values.iter().filter(|value| blank(value)) {
+            self.invalid(field, position, context);
         }
     }
 
-    fn reviewable(&mut self, id: &str, location: Location<'_>, text: &str, context: Context<'a>) {
-        self.nonblank("id", id, context);
-        self.nonblank("file", location.file, context);
+    fn source_fields(&mut self, source: &Source<'a>, position: Position) {
+        self.nonblank("file", &[source.file], position, Context::default());
+        self.nonblank("revision", &[source.revision], position, Context::default());
+    }
+
+    fn location_fields(
+        &mut self,
+        location: Location<'a>,
+        position: Position,
+        context: Context<'a>,
+    ) {
+        self.nonblank("file", &[location.file], position, context);
         if location.line == 0 {
-            self.report(Category::Invalid, Subject::Field("line"), context);
+            self.invalid("line", position, context);
         }
-        self.nonblank("text", text, context);
     }
 
-    fn property_fields(&mut self, property: &Property<'a>, context: Context<'a>) {
+    fn reviewed_fields(
+        &mut self,
+        reviewed: &Reviewed<'a>,
+        position: Position,
+        context: Context<'a>,
+    ) {
+        self.nonblank("id", &[reviewed.id], position, context);
+        self.location_fields(reviewed.location, position, context);
+        self.nonblank("text", &[reviewed.text], position, context);
+    }
+
+    fn meaning_fields(&mut self, meaning: &Meaning<'a>, position: Position, context: Context<'a>) {
+        match meaning {
+            Meaning::Property { property, .. } => self.property_fields(property, position, context),
+            Meaning::Assumption {
+                assumption,
+                applies_to,
+            } => {
+                self.assumption_fields(*assumption, position, context);
+                self.nonblank("applies_to", applies_to, position, context);
+            }
+            Meaning::Fact { role } => self.nonblank("role", &[role], position, context),
+            Meaning::Unsupported { reason } => {
+                self.nonblank("reason", &[reason], position, context);
+            }
+        }
+    }
+
+    fn property_fields(
+        &mut self,
+        property: &Property<'a>,
+        position: Position,
+        context: Context<'a>,
+    ) {
         let field = if let Property::Formula { text, .. } = property {
-            self.nonblank("formula", text, context);
+            self.nonblank("formula", &[text], position, context);
             "predicates"
         } else {
             "predicate"
         };
-        for predicate in predicates(property) {
-            self.nonblank(field, predicate, context);
-        }
+        self.nonblank(field, &predicates(property), position, context);
     }
 
-    fn assumption_fields(&mut self, assumption: Assumption<'a>, context: Context<'a>) {
+    fn assumption_fields(
+        &mut self,
+        assumption: Assumption<'a>,
+        position: Position,
+        context: Context<'a>,
+    ) {
         let field = match assumption {
             Assumption::Justice(_) => "predicate",
             Assumption::Weak(_) | Assumption::Strong(_) => "action",
         };
-        self.nonblank(field, target(assumption), context);
+        self.nonblank(field, &[target(assumption)], position, context);
+    }
+
+    /// Reports each later occurrence of a nonblank value.
+    fn repeated(
+        &mut self,
+        values: &[&'a str],
+        subject: impl Fn(&'a str) -> Subject<'a>,
+        context: Context<'a>,
+    ) {
+        let mut seen = HashSet::new();
+        for value in present(values) {
+            if !seen.insert(value) {
+                self.report(Category::Duplicate, subject(value), context);
+            }
+        }
     }
 
     // Inventory rules.
 
     fn inventory_sources(&mut self, sources: &[Source<'a>]) {
         let mut seen = HashSet::new();
-        for source in sources {
-            self.source_fields(source);
+        for (index, source) in sources.iter().enumerate() {
+            self.source_fields(source, ("inventory.sources", index));
             if !blank(source.file) && !seen.insert(source.file) {
                 self.report(
                     Category::Duplicate,
@@ -231,20 +319,14 @@ impl<'i, 'a> Validator<'i, 'a> {
         }
     }
 
-    fn source_fields(&mut self, source: &Source<'a>) {
-        self.nonblank("file", source.file, Context::default());
-        self.nonblank("revision", source.revision, Context::default());
-    }
-
-    fn declaration(&mut self, declaration: &Declaration<'a>) {
+    fn declaration(&mut self, declaration: &Declaration<'a>, position: Position) {
         let context = declaration_context(declaration);
-        self.reviewable(
-            declaration.id,
-            declaration.location,
-            declaration.text,
-            context,
-        );
-        self.meaning_fields(&declaration.meaning, context);
+        let requirement_ids = &declaration.requirement_ids;
+        self.nonblank("id", &[declaration.id], position, context);
+        self.nonblank("requirement_ids", requirement_ids, position, context);
+        self.location_fields(declaration.location, position, context);
+        self.nonblank("text", &[declaration.text], position, context);
+        self.meaning_fields(&declaration.meaning, position, context);
 
         let first = self.by_id.get(declaration.id);
         if first.is_some_and(|first| !ptr::eq(*first, declaration)) {
@@ -255,6 +337,11 @@ impl<'i, 'a> Validator<'i, 'a> {
         if !blank(file) && !self.revisions.contains_key(file) {
             self.report(Category::Unknown, Subject::Source(file), context);
         }
+        self.repeated(
+            requirement_ids,
+            |_| Subject::Field("requirement_ids"),
+            context,
+        );
         match &declaration.meaning {
             Meaning::Property {
                 property: Property::Formula { predicates, .. },
@@ -268,33 +355,11 @@ impl<'i, 'a> Validator<'i, 'a> {
         }
     }
 
-    fn meaning_fields(&mut self, meaning: &Meaning<'a>, context: Context<'a>) {
-        match meaning {
-            Meaning::Property { property, .. } => self.property_fields(property, context),
-            Meaning::Assumption {
-                assumption,
-                applies_to,
-            } => {
-                self.assumption_fields(*assumption, context);
-                for id in applies_to {
-                    self.nonblank("applies_to", id, context);
-                }
-            }
-            Meaning::Fact { role } => self.nonblank("role", role, context),
-            Meaning::Unsupported { reason } => self.nonblank("reason", reason, context),
-        }
-    }
-
     fn formula_predicates(&mut self, predicates: &[&'a str], context: Context<'a>) {
         if predicates.is_empty() {
             self.report(Category::Missing, Subject::Field("predicates"), context);
         }
-        let mut seen = HashSet::new();
-        for predicate in present(predicates) {
-            if !seen.insert(predicate) {
-                self.report(Category::Duplicate, Subject::Predicate(predicate), context);
-            }
-        }
+        self.repeated(predicates, Subject::Predicate, context);
     }
 
     fn applies_to(&mut self, ids: &[&'a str], context: Context<'a>) {
@@ -305,11 +370,8 @@ impl<'i, 'a> Validator<'i, 'a> {
         for id in present(ids) {
             if !seen.insert(id) {
                 self.report(Category::Duplicate, Subject::AppliesTo(id), context);
-            } else if !matches!(
-                self.by_id.get(id).map(|declaration| &declaration.meaning),
-                Some(Meaning::Property { .. } | Meaning::Unsupported { .. })
-            ) {
-                self.report(Category::Unknown, Subject::AppliesTo(id), context);
+            } else if let Some(category) = target_problem(&self.by_id, id) {
+                self.report(category, Subject::AppliesTo(id), context);
             }
         }
     }
@@ -333,8 +395,8 @@ impl<'i, 'a> Validator<'i, 'a> {
 
     fn reviewed_sources(&mut self, current: &[Source<'a>], reviewed: &[Source<'a>]) {
         let mut seen = HashSet::new();
-        for source in reviewed {
-            self.source_fields(source);
+        for (index, source) in reviewed.iter().enumerate() {
+            self.source_fields(source, ("mapping.sources", index));
             if blank(source.file) {
                 continue;
             }
@@ -360,54 +422,70 @@ impl<'i, 'a> Validator<'i, 'a> {
         }
     }
 
-    fn test(&mut self, binding: &TestBinding<'a>) {
+    fn test(&mut self, binding: &TestBinding<'a>, position: Position) {
         let context = Context {
             test: named(binding.test),
             ..self.binding_context(&binding.declaration)
         };
-        self.reviewed_fields(&binding.declaration, context);
-        for id in &binding.requirement_ids {
-            self.nonblank("requirement_ids", id, context);
-        }
-        self.nonblank("test", binding.test, context);
-        self.property_fields(&binding.property, context);
-        self.nonblank("formula", binding.formula, context);
-        for id in &binding.assumptions {
-            self.nonblank("assumptions", id, context);
-        }
+        self.reviewed_fields(&binding.declaration, position, context);
+        self.nonblank(
+            "requirement_ids",
+            &binding.requirement_ids,
+            position,
+            context,
+        );
+        self.nonblank("test", &[binding.test], position, context);
+        self.property_fields(&binding.property, position, context);
+        self.nonblank("formula", &[binding.formula], position, context);
+        self.nonblank("assumptions", &binding.assumptions, position, context);
 
-        let declared = self.bind(&binding.declaration, context, |meaning| match meaning {
-            Meaning::Property { property, scope } => Some((property, *scope)),
-            _ => None,
-        });
-        if let Some((property, scope)) = declared {
+        let declared = self.bind(
+            &binding.declaration,
+            context,
+            |declaration| match &declaration.meaning {
+                Meaning::Property { property, scope } => {
+                    Some((property, *scope, &declaration.requirement_ids))
+                }
+                _ => None,
+            },
+        );
+        if let Some((property, scope, requirement_ids)) = declared {
             self.checked_property(binding, property, scope, context);
-            self.requirement_ids(&binding.requirement_ids, context);
+            self.requirement_ids(requirement_ids, &binding.requirement_ids, context);
             self.supplied_assumptions(binding, context);
         }
     }
 
-    fn assumption(&mut self, binding: &AssumptionBinding<'a>) {
+    fn assumption(&mut self, binding: &AssumptionBinding<'a>, position: Position) {
         let context = self.binding_context(&binding.declaration);
-        self.reviewed_fields(&binding.declaration, context);
-        self.assumption_fields(binding.assumption, context);
+        self.reviewed_fields(&binding.declaration, position, context);
+        self.assumption_fields(binding.assumption, position, context);
 
-        let declared = self.bind(&binding.declaration, context, |meaning| match meaning {
-            Meaning::Assumption { assumption, .. } => Some(*assumption),
-            _ => None,
-        });
+        let declared = self.bind(
+            &binding.declaration,
+            context,
+            |declaration| match &declaration.meaning {
+                Meaning::Assumption { assumption, .. } => Some(*assumption),
+                _ => None,
+            },
+        );
         if declared.is_some_and(|declared| !same_assumption(declared, binding.assumption)) {
             let subject = Subject::Assumption(binding.declaration.id);
             self.report(Category::Mismatched, subject, context);
         }
     }
 
-    fn fact(&mut self, binding: &FactBinding<'a>) {
+    fn fact(&mut self, binding: &FactBinding<'a>, position: Position) {
         let context = self.binding_context(&binding.declaration);
-        self.reviewed_fields(&binding.declaration, context);
-        self.nonblank("correspondence", binding.correspondence, context);
-        self.bind(&binding.declaration, context, |meaning| {
-            matches!(meaning, Meaning::Fact { .. }).then_some(())
+        self.reviewed_fields(&binding.declaration, position, context);
+        self.nonblank(
+            "correspondence",
+            &[binding.correspondence],
+            position,
+            context,
+        );
+        self.bind(&binding.declaration, context, |declaration| {
+            matches!(declaration.meaning, Meaning::Fact { .. }).then_some(())
         });
     }
 
@@ -419,16 +497,13 @@ impl<'i, 'a> Validator<'i, 'a> {
         }
     }
 
-    fn reviewed_fields(&mut self, reviewed: &Reviewed<'a>, context: Context<'a>) {
-        self.reviewable(reviewed.id, reviewed.location, reviewed.text, context);
-    }
-
-    /// Applies M3 to M5. Returns the declared meaning if the remaining rules apply.
+    /// Applies M3 to M5. `select` reads a declaration of the right kind. Returns what it read if
+    /// the remaining rules apply.
     fn bind<T>(
         &mut self,
         reviewed: &Reviewed<'a>,
         context: Context<'a>,
-        meaning_of_kind: impl Fn(&'i Meaning<'a>) -> Option<T>,
+        select: impl Fn(&'i Declaration<'a>) -> Option<T>,
     ) -> Option<T> {
         if blank(reviewed.id) {
             return None;
@@ -440,7 +515,7 @@ impl<'i, 'a> Validator<'i, 'a> {
         if matches!(declaration.meaning, Meaning::Unsupported { .. }) {
             return None;
         }
-        let Some(meaning) = meaning_of_kind(&declaration.meaning) else {
+        let Some(declared) = select(declaration) else {
             self.report(Category::Mismatched, Subject::Binding, context);
             return None;
         };
@@ -453,7 +528,7 @@ impl<'i, 'a> Validator<'i, 'a> {
         if stale(reviewed, declaration) {
             self.report(Category::Stale, Subject::Declaration, context);
         }
-        Some(meaning)
+        Some(declared)
     }
 
     fn checked_property(
@@ -477,16 +552,16 @@ impl<'i, 'a> Validator<'i, 'a> {
         }
     }
 
-    fn requirement_ids(&mut self, ids: &[&'a str], context: Context<'a>) {
+    fn requirement_ids(&mut self, recorded: &[&'a str], named: &[&'a str], context: Context<'a>) {
         let subject = Subject::Field("requirement_ids");
-        if ids.is_empty() {
+        if named.is_empty() {
             self.report(Category::Missing, subject, context);
+            return;
         }
-        let mut seen = HashSet::new();
-        for id in present(ids) {
-            if !seen.insert(id) {
-                self.report(Category::Duplicate, subject, context);
-            }
+        self.repeated(named, |_| subject, context);
+        let recorded: HashSet<_> = present(recorded).collect();
+        if !recorded.is_empty() && recorded != present(named).collect() {
+            self.report(Category::Mismatched, subject, context);
         }
     }
 
@@ -530,13 +605,18 @@ impl<'i, 'a> Validator<'i, 'a> {
     }
 
     fn predicates(&mut self, mappings: &[PredicateMapping<'a>]) {
-        for row in mappings {
+        for (index, row) in mappings.iter().enumerate() {
             for (field, value) in [
                 ("predicate", row.predicate),
                 ("atom", row.atom),
                 ("observation", row.observation),
             ] {
-                self.nonblank(field, value, Context::default());
+                self.nonblank(
+                    field,
+                    &[value],
+                    ("mapping.predicates", index),
+                    Context::default(),
+                );
             }
         }
         let rows: Vec<Row<'a>> = mappings
@@ -548,14 +628,19 @@ impl<'i, 'a> Validator<'i, 'a> {
     }
 
     fn actions(&mut self, mappings: &[ActionMapping<'a>]) {
-        for row in mappings {
+        for (index, row) in mappings.iter().enumerate() {
             for (field, value) in [
                 ("action", row.action),
                 ("rust", row.rust),
                 ("enabled", row.enabled),
                 ("taken", row.taken),
             ] {
-                self.nonblank(field, value, Context::default());
+                self.nonblank(
+                    field,
+                    &[value],
+                    ("mapping.actions", index),
+                    Context::default(),
+                );
             }
         }
         let rows: Vec<Row<'a>> = mappings
@@ -563,8 +648,8 @@ impl<'i, 'a> Validator<'i, 'a> {
             .map(|row| (Subject::Action(row.action), row.action, row.rust))
             .collect();
         let uses = self.uses(|subject| matches!(subject, Subject::Action(_)));
-        self.rows(&rows, &uses);
-        self.shared_actions(&rows, &uses);
+        let ambiguous = self.rows(&rows, &uses);
+        self.shared_actions(&rows, &uses, ambiguous);
     }
 
     /// Lists each declaration with each selected predicate or action that it uses.
@@ -583,17 +668,25 @@ impl<'i, 'a> Validator<'i, 'a> {
         uses
     }
 
-    /// Applies M11 and M12.
-    fn rows(&mut self, rows: &[Row<'a>], uses: &[(Subject<'a>, Context<'a>)]) {
+    /// Applies M11 and M12. Returns the subjects reported as ambiguous.
+    fn rows(
+        &mut self,
+        rows: &[Row<'a>],
+        uses: &[(Subject<'a>, Context<'a>)],
+    ) -> HashSet<Subject<'a>> {
         let mut expressions = HashMap::<_, Vec<_>>::new();
         for &(subject, _, expression) in rows {
             expressions.entry(subject).or_default().push(expression);
         }
+        let mut ambiguous = HashSet::new();
         for &(subject, context) in uses {
             let category = match expressions.get(&subject).map(Vec::as_slice) {
                 None => Category::Missing,
                 Some([_]) => continue,
-                Some(several) if differ(several) => Category::Ambiguous,
+                Some(several) if differ(several) => {
+                    ambiguous.insert(subject);
+                    Category::Ambiguous
+                }
                 Some(_) => Category::Duplicate,
             };
             self.report(category, subject, context);
@@ -605,7 +698,7 @@ impl<'i, 'a> Validator<'i, 'a> {
             .iter()
             .any(|declaration| matches!(declaration.meaning, Meaning::Unsupported { .. }))
         {
-            return;
+            return ambiguous;
         }
         let used: HashSet<_> = uses.iter().map(|(subject, _)| *subject).collect();
         for &(subject, name, _) in rows {
@@ -613,18 +706,24 @@ impl<'i, 'a> Validator<'i, 'a> {
                 self.report(Category::Unknown, subject, Context::default());
             }
         }
+        ambiguous
     }
 
-    /// Applies M13. The first row with a Rust expression determines its source action.
-    fn shared_actions(&mut self, rows: &[Row<'a>], uses: &[(Subject<'a>, Context<'a>)]) {
+    /// Applies M13. The first row with a Rust expression determines its source action. An action
+    /// already reported as ambiguous is not reported again.
+    fn shared_actions(
+        &mut self,
+        rows: &[Row<'a>],
+        uses: &[(Subject<'a>, Context<'a>)],
+        mut ambiguous: HashSet<Subject<'a>>,
+    ) {
         let mut owners = HashMap::new();
         for &(subject, name, expression) in rows {
-            if blank(name) || blank(expression) || *owners.entry(expression).or_insert(name) == name
-            {
+            if blank(name) || blank(expression) {
                 continue;
             }
-            for &(used, context) in uses {
-                if used == subject {
+            if *owners.entry(expression).or_insert(name) != name && ambiguous.insert(subject) {
+                for &(_, context) in uses.iter().filter(|(used, _)| *used == subject) {
                     self.report(Category::Ambiguous, subject, context);
                 }
             }
@@ -661,6 +760,22 @@ fn declaration_context<'a>(declaration: &Declaration<'a>) -> Context<'a> {
         declaration: named(declaration.id),
         location: Some(declaration.location),
         test: None,
+    }
+}
+
+/// Returns what is wrong with an assumption's target, if anything.
+fn target_problem(by_id: &HashMap<&str, &Declaration<'_>>, id: &str) -> Option<Category> {
+    match by_id.get(id).map(|declaration| &declaration.meaning) {
+        None => Some(Category::Unknown),
+        Some(
+            Meaning::Fact { .. }
+            | Meaning::Assumption { .. }
+            | Meaning::Property {
+                property: Property::Reachable(_),
+                ..
+            },
+        ) => Some(Category::Mismatched),
+        Some(Meaning::Property { .. } | Meaning::Unsupported { .. }) => None,
     }
 }
 
@@ -716,7 +831,12 @@ fn same_property(left: &Property<'_>, right: &Property<'_>) -> bool {
     let (left_names, right_names) = (predicates(left), predicates(right));
     match (left, right) {
         (Property::Formula { text: left, .. }, Property::Formula { text: right, .. }) => {
-            agree(left, right) && same_names(&left_names, &right_names)
+            // A list with a blank entry is already invalid and is not compared.
+            let incomplete = left_names
+                .iter()
+                .chain(&right_names)
+                .any(|name| blank(name));
+            agree(left, right) && (incomplete || left_names == right_names)
         }
         _ => {
             discriminant(left) == discriminant(right)
@@ -726,10 +846,4 @@ fn same_property(left: &Property<'_>, right: &Property<'_>) -> bool {
                     .all(|(left, right)| agree(left, right))
         }
     }
-}
-
-/// Compares predicate lists as sets. A list with a blank entry is incomplete and not compared.
-fn same_names(left: &[&str], right: &[&str]) -> bool {
-    left.iter().chain(right).any(|name| blank(name))
-        || left.iter().collect::<HashSet<_>>() == right.iter().collect::<HashSet<_>>()
 }
