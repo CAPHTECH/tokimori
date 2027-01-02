@@ -36,6 +36,12 @@ jobs:
           cargo +stable run --example mapping --locked
           cargo +stable run --example delivery --features xiryu --locked
           cargo +stable run --example xiryu_fairness --features xiryu --locked
+      - name: Check that the generated tests are current
+        run: |
+          for input in worker outbox xiryu; do
+            cargo +stable run --example generate --features generate,xiryu --locked -- \
+              "$input" --check "tests/generated/${input}_spec.rs"
+          done
           cargo +stable run --example tla --features tla --locked
       - name: Build documentation
         env:
@@ -104,6 +110,8 @@ jobs:
         run: python3 tools/check_state_machine.py
       - name: Compare fairness-aware extraction with xiryu
         run: python3 tools/check_xiryu_fairness.py
+      - name: Inject faults into the models of the generated tests
+        run: python3 tools/check_generate.py
 
   specification-tools:
     runs-on: ubuntu-latest

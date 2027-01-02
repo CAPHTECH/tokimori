@@ -892,6 +892,10 @@ fn the_configuration_grammar_is_closed() {
     for (config, line) in [
         ("SPECIFICATION Spec\nCONSTANT N <- Low\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N = -1\nINVARIANT Low", 2),
+        // Words that are forbidden in a module.
+        ("SPECIFICATION Spec\nCONSTANT N = THEOREM\nINVARIANT Low", 2),
+        ("SPECIFICATION Spec\nCONSTANT LET = 1\nINVARIANT Low", 2),
+        ("SPECIFICATION Spec\nCONSTANT N = 1\nINVARIANT HIDE", 3),
         ("SPECIFICATION Spec\nCONSTANT N = {1, 2\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N =\nINVARIANT Low", 2),
         ("SPECIFICATION Spec\nCONSTANT N = 1 2\nINVARIANT Low", 2),

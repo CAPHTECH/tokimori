@@ -15,8 +15,13 @@ include = ["/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/src/**", "/tests/*
 all-features = true
 
 [features]
+generate = []
 tla = []
 xiryu = []
+
+[[example]]
+name = "generate"
+required-features = ["generate"]
 
 [[example]]
 name = "tla"
