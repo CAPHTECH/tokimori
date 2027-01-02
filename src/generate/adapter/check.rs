@@ -58,7 +58,7 @@ fn properties<'a>(
         .map(|binding| (binding.declaration.id, binding.test))
         .collect();
     let expected: HashSet<_> = config.triggers.iter().map(|row| row.declaration).collect();
-    let used = words(mapping);
+    let used = words(mapping, config);
     let mut names = HashSet::new();
     let mut responses = HashSet::new();
     for item in &inventory.declarations {
@@ -86,14 +86,15 @@ fn properties<'a>(
     responses
 }
 
-/// Returns every word in a mapped expression. A test with such a name would hide an item that the
-/// expression takes from a glob import.
-fn words<'a>(mapping: &Mapping<'a>) -> HashSet<&'a str> {
+/// Returns every word in a mapped expression or an import. A test with such a name would hide an
+/// item that an expression takes from a glob import, or an import would give the test an alias.
+fn words<'a>(mapping: &Mapping<'a>, config: &Config<'a>) -> HashSet<&'a str> {
     let atoms = mapping.predicates.iter().map(|row| row.atom);
     let actions = mapping.actions.iter().map(|row| row.rust);
     iter::once(mapping.model)
         .chain(atoms)
         .chain(actions)
+        .chain(config.imports.iter().copied())
         .flat_map(|text| text.split(|c: char| !c.is_alphanumeric() && c != '_'))
         .collect()
 }
