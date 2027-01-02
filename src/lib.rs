@@ -5,8 +5,18 @@ use std::hash::Hash;
 mod engine;
 pub mod mapping;
 
+#[cfg(feature = "alloy")]
+pub mod alloy;
+
+#[cfg(feature = "generate")]
+pub mod generate;
+
 #[cfg(feature = "quint")]
 pub mod quint;
+
+#[cfg(feature = "tla")]
+pub mod tla;
+
 #[cfg(feature = "xiryu")]
 pub mod xiryu;
 
